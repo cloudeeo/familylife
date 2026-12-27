@@ -1,0 +1,16 @@
+{
+  "name": "FamilyLife Console",
+  "short_name": "FamilyLife",
+  "description": "The family's console for a shared tablet: what is coming up, a photo of a new paper, a question by voice.",
+  "start_url": "./console",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#f4f1ea",
+  "theme_color": "#f4f1ea",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
