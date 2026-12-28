@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""Synthetic corpus for HealthFile: a fictional family, two years of
-documents, rendered as PDFs and as phone-like photos, with ground truth.
+"""Synthetic corpus for FamilyLife: a fictional family, two years of health
+documents and a few household papers (car tax, a holiday booking, a school
+notice, a tax instalment) with dates still ahead, rendered as PDFs and as
+phone-like photos, with ground truth.
 
 Everything here is invented: names, issuers, addresses, values. The values
 follow plausible ranges and slow trends so charts tell a story. Nothing is
 taken from any real person or institution.
 
-Usage: python3 scripts/make_corpus.py [--out corpus] [--seed 7]
+Usage: python3 scripts/make_corpus.py [--out corpus] [--seed 7] [--keep-existing]
+
+--keep-existing leaves every document already in the corpus untouched (files
+and truth) and only writes the ones that are missing: the PDFs carry their
+creation time, so regenerating everything would change files that are
+already published.
 """
 
 import argparse
@@ -16,6 +23,7 @@ import os
 import random
 import shutil
 import subprocess
+import tempfile
 from datetime import date, timedelta
 
 from reportlab.lib.pagesizes import A4
@@ -53,6 +61,10 @@ ISSUERS = {
     "pharm": {"name": "Farmacia Esemplare", "addr": "Corso Campione 1, 6900 Lugano", "tel": "091 000 00 05"},
     "ins": {"name": "Assicura Demo SA", "addr": "Casella postale 999, 8000 Zurigo", "tel": "0800 000 000"},
     "hosp": {"name": "Ospedale Regionale Immaginario", "addr": "Via dell'Esempio 100, 6900 Lugano", "tel": "091 000 00 06"},
+    "car": {"name": "Sezione della circolazione, Cantone Esempio", "addr": "Via dei Veicoli 7, 6500 Bellinzona", "tel": "091 000 00 07"},
+    "hotel": {"name": "Hotel Alpe Esempio", "addr": "Strada del Passo 2, 7500 Valle Immaginaria", "tel": "081 000 00 08"},
+    "school": {"name": "Scuola media Esempio", "addr": "Via degli Studi 15, 6900 Lugano", "tel": "091 000 00 09"},
+    "tax": {"name": "Ufficio di tassazione Esempio", "addr": "Piazza del Fisco 1, 6900 Lugano", "tel": "091 000 00 10"},
 }
 
 # Analytes: name as printed (it), unit, reference, baseline by person, drift per year
@@ -444,6 +456,107 @@ def insurance(path, person, d):
     return {"kind": "insurance", "language": "it", "date": date(d.year, 1, 1).isoformat(), "person": person["id"], "person_hint": person["name"], "issuer": issuer["name"], "title": "Polizza assicurazione malattia", "values": [], "medications": [], "follow_ups": [{"what": "termine di disdetta della polizza", "when": "30 novembre"}], "amount": {"total": 384.50, "currency": "CHF"}}
 
 
+# Household papers with dates still ahead (for the calendar and the console) ---
+
+def notice(path, issuer, title, header, body):
+    c = canvas.Canvas(path, pagesize=A4)
+    y = draw_header(c, issuer, title, header)
+    paragraphs(c, 20 * mm, y, W - 40 * mm, body)
+    footer(c, "Documento fittizio a scopo dimostrativo")
+    c.save()
+
+
+def household(path, person, which):
+    """One of the household papers; each truth lists its dates under "dates"."""
+    nothing = {"values": [], "medications": [], "follow_ups": [], "amount": None}
+    if which == "car_tax":
+        issuer, title, d = ISSUERS["car"], "Imposta di circolazione 2027", date(2026, 12, 15)
+        notice(path, issuer, title, [f"Detentore: {person['name']}", f"Data: {it_date(d)}", "Targa: TI 000 001 (automobile)"], [
+            f"Gentile {person['name']},",
+            "le notifichiamo l'imposta di circolazione per l'anno 2027 relativa al veicolo indicato.",
+            "",
+            "Periodo: 01.01.2027 – 31.12.2027",
+            "Importo: CHF 412.00",
+            "",
+            "Termine di pagamento: entro il 31.01.2027, con la polizza di versamento allegata.",
+            "Dopo il termine sono dovuti interessi di mora e una tassa di richiamo di CHF 20.00.",
+            "",
+            "Sezione della circolazione, servizio imposte",
+        ])
+        truth = {**nothing, "amount": {"total": 412.00, "currency": "CHF"}, "dates": [{"what": "Pagamento imposta di circolazione 2027", "date": "2027-01-31", "time": None, "type": "due"}]}
+        kind = "car_tax"
+    elif which == "booking":
+        issuer, title, d = ISSUERS["hotel"], "Conferma di prenotazione", date(2026, 12, 10)
+        notice(path, issuer, title, [f"Prenotazione a nome di: {person['name']}", f"Data: {it_date(d)}", "N. prenotazione: AE-2027-0213"], [
+            f"Gentile {person['name']},",
+            "grazie per aver scelto il nostro albergo. Le confermiamo la prenotazione seguente.",
+            "",
+            "Arrivo: sabato 13.02.2027, camere disponibili dalle 15:00",
+            "Partenza: sabato 20.02.2027, camere da liberare entro le 10:00",
+            "Ospiti: 3 adulti, 1 ragazzo (12 anni)",
+            "Camere: 1 camera famiglia, 1 camera singola, mezza pensione",
+            "",
+            "Prezzo totale: CHF 3'840.00; acconto versato CHF 800.00; saldo in albergo.",
+            "Cancellazione gratuita fino al 30.01.2027; in seguito è trattenuto l'acconto.",
+            "",
+            "Arrivederci in montagna!",
+        ])
+        truth = {**nothing, "amount": {"total": 3840.00, "currency": "CHF"}, "dates": [
+            {"what": "Arrivo in albergo", "date": "2027-02-13", "time": "15:00", "type": "travel"},
+            {"what": "Partenza dall'albergo", "date": "2027-02-20", "time": "10:00", "type": "travel"},
+            {"what": "Ultimo giorno di cancellazione gratuita", "date": "2027-01-30", "time": None, "type": "expiry"},
+        ]}
+        kind = "booking"
+    elif which == "pediatric_reminder":
+        issuer, title, d = ISSUERS["ped"], "Promemoria appuntamento", date(2026, 12, 18)
+        notice(path, issuer, title, [f"Paziente: {person['name']}", f"Lugano, {it_date(d)}"], [
+            "Gentile famiglia,",
+            f"le ricordiamo l'appuntamento di {person['name']} per il controllo annuale e il richiamo vaccinale contro difterite, tetano, pertosse e polio.",
+            "",
+            "Data e ora: martedì 19.01.2027 alle 16:30",
+            "",
+            "Portare il libretto delle vaccinazioni. In caso di impedimento, avvisare almeno 24 ore prima.",
+            "",
+            "Studio Pediatrico Esempio",
+        ])
+        truth = {**nothing, "follow_ups": [{"what": "controllo annuale e richiamo vaccinale", "when": "19.01.2027 alle 16:30"}], "dates": [{"what": "Controllo e richiamo vaccinale", "date": "2027-01-19", "time": "16:30", "type": "appointment"}]}
+        kind = "letter"
+    elif which == "school":
+        issuer, title, d = ISSUERS["school"], "Colloqui con i genitori e uscita sulla neve", date(2026, 12, 21)
+        notice(path, issuer, title, [f"Allievo: {person['name']}, classe 2B", f"Lugano, {it_date(d)}"], [
+            "Gentili genitori,",
+            "",
+            "Colloqui: il docente di classe vi incontra giovedì 28.01.2027 alle 17:15, aula 12.",
+            "",
+            "Uscita sulla neve della classe: mercoledì 10.02.2027. Iscrizione e quota di CHF 60.00 entro venerdì 15.01.2027, con il tagliando qui sotto.",
+            "",
+            "Cordiali saluti,",
+            "La direzione",
+        ])
+        truth = {**nothing, "amount": {"total": 60.00, "currency": "CHF"}, "dates": [
+            {"what": "Colloquio con il docente di classe", "date": "2027-01-28", "time": "17:15", "type": "appointment"},
+            {"what": "Iscrizione e quota per l'uscita sulla neve", "date": "2027-01-15", "time": None, "type": "due"},
+            {"what": "Uscita sulla neve", "date": "2027-02-10", "time": None, "type": "other"},
+        ]}
+        kind = "school"
+    else:  # tax instalment
+        issuer, title, d = ISSUERS["tax"], "Imposte cantonali e comunali 2027: acconto, 1ª rata", date(2026, 12, 20)
+        notice(path, issuer, title, [f"Contribuente: {person['name']}", f"Data: {it_date(d)}", "N. contribuente: 000.000.001"], [
+            f"Gentile {person['name']},",
+            "le trasmettiamo la fattura di acconto per le imposte cantonali e comunali del periodo fiscale 2027, calcolata sull'ultima tassazione.",
+            "",
+            "Importo della 1ª rata: CHF 2'150.00",
+            "Scadenza: 31.03.2027",
+            "",
+            "Il pagamento entro la scadenza dà diritto a un interesse rimunerativo. Le rate seguenti scadono il 30.06 e il 30.09.",
+            "",
+            "Ufficio di tassazione Esempio",
+        ])
+        truth = {**nothing, "amount": {"total": 2150.00, "currency": "CHF"}, "dates": [{"what": "Pagamento 1ª rata acconto imposte 2027", "date": "2027-03-31", "time": None, "type": "due"}]}
+        kind = "tax_payment"
+    return {"kind": kind, "language": "it", "date": d.isoformat(), "person": person["id"], "person_hint": person["name"], "issuer": issuer["name"], "title": title, **truth}
+
+
 # Photo-like rendering ----------------------------------------------------------
 
 def to_photo(pdf, out, rng, page=1):
@@ -468,27 +581,38 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="corpus")
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--keep-existing", action="store_true")
     args = ap.parse_args()
     rng = random.Random(args.seed)
     out = args.out
-    if os.path.exists(out):
+    existing = {}
+    if args.keep_existing and os.path.exists(os.path.join(out, "truth.json")):
+        with open(os.path.join(out, "truth.json"), encoding="utf-8") as f:
+            existing = {d["id"]: d for d in json.load(f)["documents"]}
+    elif os.path.exists(out):
         shutil.rmtree(out)
-    os.makedirs(os.path.join(out, "pdf"))
-    os.makedirs(os.path.join(out, "photo"))
+    os.makedirs(os.path.join(out, "pdf"), exist_ok=True)
+    os.makedirs(os.path.join(out, "photo"), exist_ok=True)
     people = {p["id"]: p for p in FAMILY["people"]}
     start = date(2024, 9, 1)
     docs = []
 
-    def add(maker, fname, photo=True, pages=1):
-        pdf = os.path.join(out, "pdf", fname + ".pdf")
+    scratch = tempfile.mkdtemp(prefix="corpus-")
+
+    def add(maker, fname, photo=True, pages=1, photo_rng=None):
+        # a document that is already there is still made (in a scratch folder), so the
+        # random draws, and with them the next documents' names and values, stay the same
+        keep = fname in existing
+        where = scratch if keep else out
+        pdf = os.path.join(where, fname + ".pdf") if keep else os.path.join(out, "pdf", fname + ".pdf")
         truth = maker(pdf)
         truth["file"] = f"pdf/{fname}.pdf"
         truth["id"] = fname
         if photo:
-            jpg = os.path.join(out, "photo", fname + ".jpg")
-            to_photo(pdf, jpg, rng)
+            jpg = os.path.join(where, fname + ".jpg") if keep else os.path.join(out, "photo", fname + ".jpg")
+            to_photo(pdf, jpg, photo_rng or rng)
             truth["photo"] = f"photo/{fname}.jpg"
-        docs.append(truth)
+        docs.append(existing[fname] if keep else truth)
 
     # Marco: lipids and metabolism every 6 months, a cardiology visit, prescriptions, invoices
     for i, months in enumerate([0, 6, 12, 18, 24]):
@@ -522,8 +646,18 @@ def main():
         add(lambda p, d=d, months=months: lab_report(p, people["nonna"], d, ["emocromo", "metabolico", "lipidi"], rng, months / 12), f"adele-lab-{d.isoformat()}")
     add(lambda p: prescription(p, people["nonna"], d_dis + timedelta(days=10), rng), f"adele-ricetta-{(d_dis + timedelta(days=10)).isoformat()}")
 
+    # Household papers dated December 2026 with dates in 2027: their own random
+    # source, so adding them changes nothing in the documents above
+    rng27 = random.Random(args.seed + 2027)
+    add(lambda p: household(p, people["marco"], "car_tax"), "marco-imposta-circolazione-2027", photo_rng=rng27)
+    add(lambda p: household(p, people["giulia"], "booking"), "giulia-prenotazione-hotel-2027", photo_rng=rng27)
+    add(lambda p: household(p, people["tommaso"], "pediatric_reminder"), "tommaso-promemoria-2027-01", photo_rng=rng27)
+    add(lambda p: household(p, people["tommaso"], "school"), "tommaso-scuola-2027-01", photo_rng=rng27)
+    add(lambda p: household(p, people["marco"], "tax"), "marco-acconto-imposte-2027", photo_rng=rng27)
+
     with open(os.path.join(out, "truth.json"), "w", encoding="utf-8") as f:
         json.dump({"family": FAMILY, "documents": docs, "note": "All names, issuers, numbers and dates are invented for demonstration."}, f, ensure_ascii=False, indent=1)
+    shutil.rmtree(scratch, ignore_errors=True)
     print(f"{len(docs)} documents in {out}/ ({sum(1 for d in docs if 'photo' in d)} photos)")
 
 

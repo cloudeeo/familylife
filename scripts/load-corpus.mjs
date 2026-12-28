@@ -45,7 +45,7 @@ const byName = new Map(people.map((p) => [p.name, p.id]));
 // what the demo family calls the grandmother, so Ask understands "la nonna"
 const ALSO_CALLED = { nonna: 'nonna, grandma, mamie' };
 // the demo parents chose to show Tommaso's check-ups to the whole family, so the kitchen console has them
-const FOR_THE_FAMILY = new Set(['tommaso-pediatra-2026-10-07', 'tommaso-vaccinazioni']);
+const FOR_THE_FAMILY = new Set(['tommaso-pediatra-2026-10-07', 'tommaso-vaccinazioni', 'tommaso-promemoria-2027-01']);
 for (const p of truth.family.people) {
   const aliases = ALSO_CALLED[p.id] ?? null;
   if (!byName.has(p.name)) {

@@ -66,7 +66,8 @@ export function fakePage(truth, page = 1, noise = 0) {
     medications: page === 1 ? truth.medications ?? [] : [],
     follow_ups: page === 1 ? truth.follow_ups ?? [] : [],
     amount: page === 1 ? truth.amount ?? null : null,
-    dates: page === 1 ? (DEMO_DATES[truth.id] ?? []).map((x) => ({ what: x.what, date: dayFromNow(x.in), time: x.time ?? null, type: x.type })) : [],
+    // dates relative to today for the older papers; the 2027 household papers carry their own
+    dates: page !== 1 ? [] : DEMO_DATES[truth.id] ? DEMO_DATES[truth.id].map((x) => ({ what: x.what, date: dayFromNow(x.in), time: x.time ?? null, type: x.type })) : (truth.dates ?? []),
   };
 }
 

@@ -2083,6 +2083,167 @@
    "file": "pdf/adele-ricetta-2025-07-08.pdf",
    "id": "adele-ricetta-2025-07-08",
    "photo": "photo/adele-ricetta-2025-07-08.jpg"
+  },
+  {
+   "kind": "car_tax",
+   "language": "it",
+   "date": "2026-12-15",
+   "person": "marco",
+   "person_hint": "Marco Bellandi",
+   "issuer": "Sezione della circolazione, Cantone Esempio",
+   "title": "Imposta di circolazione 2027",
+   "values": [],
+   "medications": [],
+   "follow_ups": [],
+   "amount": {
+    "total": 412.0,
+    "currency": "CHF"
+   },
+   "dates": [
+    {
+     "what": "Pagamento imposta di circolazione 2027",
+     "date": "2027-01-31",
+     "time": null,
+     "type": "due"
+    }
+   ],
+   "file": "pdf/marco-imposta-circolazione-2027.pdf",
+   "id": "marco-imposta-circolazione-2027",
+   "photo": "photo/marco-imposta-circolazione-2027.jpg"
+  },
+  {
+   "kind": "booking",
+   "language": "it",
+   "date": "2026-12-10",
+   "person": "giulia",
+   "person_hint": "Giulia Ferrante",
+   "issuer": "Hotel Alpe Esempio",
+   "title": "Conferma di prenotazione",
+   "values": [],
+   "medications": [],
+   "follow_ups": [],
+   "amount": {
+    "total": 3840.0,
+    "currency": "CHF"
+   },
+   "dates": [
+    {
+     "what": "Arrivo in albergo",
+     "date": "2027-02-13",
+     "time": "15:00",
+     "type": "travel"
+    },
+    {
+     "what": "Partenza dall'albergo",
+     "date": "2027-02-20",
+     "time": "10:00",
+     "type": "travel"
+    },
+    {
+     "what": "Ultimo giorno di cancellazione gratuita",
+     "date": "2027-01-30",
+     "time": null,
+     "type": "expiry"
+    }
+   ],
+   "file": "pdf/giulia-prenotazione-hotel-2027.pdf",
+   "id": "giulia-prenotazione-hotel-2027",
+   "photo": "photo/giulia-prenotazione-hotel-2027.jpg"
+  },
+  {
+   "kind": "letter",
+   "language": "it",
+   "date": "2026-12-18",
+   "person": "tommaso",
+   "person_hint": "Tommaso Bellandi",
+   "issuer": "Studio Pediatrico Esempio",
+   "title": "Promemoria appuntamento",
+   "values": [],
+   "medications": [],
+   "follow_ups": [
+    {
+     "what": "controllo annuale e richiamo vaccinale",
+     "when": "19.01.2027 alle 16:30"
+    }
+   ],
+   "amount": null,
+   "dates": [
+    {
+     "what": "Controllo e richiamo vaccinale",
+     "date": "2027-01-19",
+     "time": "16:30",
+     "type": "appointment"
+    }
+   ],
+   "file": "pdf/tommaso-promemoria-2027-01.pdf",
+   "id": "tommaso-promemoria-2027-01",
+   "photo": "photo/tommaso-promemoria-2027-01.jpg"
+  },
+  {
+   "kind": "school",
+   "language": "it",
+   "date": "2026-12-21",
+   "person": "tommaso",
+   "person_hint": "Tommaso Bellandi",
+   "issuer": "Scuola media Esempio",
+   "title": "Colloqui con i genitori e uscita sulla neve",
+   "values": [],
+   "medications": [],
+   "follow_ups": [],
+   "amount": {
+    "total": 60.0,
+    "currency": "CHF"
+   },
+   "dates": [
+    {
+     "what": "Colloquio con il docente di classe",
+     "date": "2027-01-28",
+     "time": "17:15",
+     "type": "appointment"
+    },
+    {
+     "what": "Iscrizione e quota per l'uscita sulla neve",
+     "date": "2027-01-15",
+     "time": null,
+     "type": "due"
+    },
+    {
+     "what": "Uscita sulla neve",
+     "date": "2027-02-10",
+     "time": null,
+     "type": "other"
+    }
+   ],
+   "file": "pdf/tommaso-scuola-2027-01.pdf",
+   "id": "tommaso-scuola-2027-01",
+   "photo": "photo/tommaso-scuola-2027-01.jpg"
+  },
+  {
+   "kind": "tax_payment",
+   "language": "it",
+   "date": "2026-12-20",
+   "person": "marco",
+   "person_hint": "Marco Bellandi",
+   "issuer": "Ufficio di tassazione Esempio",
+   "title": "Imposte cantonali e comunali 2027: acconto, 1ª rata",
+   "values": [],
+   "medications": [],
+   "follow_ups": [],
+   "amount": {
+    "total": 2150.0,
+    "currency": "CHF"
+   },
+   "dates": [
+    {
+     "what": "Pagamento 1ª rata acconto imposte 2027",
+     "date": "2027-03-31",
+     "time": null,
+     "type": "due"
+    }
+   ],
+   "file": "pdf/marco-acconto-imposte-2027.pdf",
+   "id": "marco-acconto-imposte-2027",
+   "photo": "photo/marco-acconto-imposte-2027.jpg"
   }
  ],
  "note": "All names, issuers, numbers and dates are invented for demonstration."
