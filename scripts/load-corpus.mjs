@@ -5,6 +5,10 @@
 //
 // Only into the demo copy (DEMO=1) or a mock server: the fictional family
 // must not end up in a family's real archive. --force overrides.
+//
+// People are created with their role (under 18: child). With FL_DEMO_PIN in
+// the environment, everyone who has no PIN yet gets that one, so the demo's
+// sign-in page and kitchen console show every face.
 
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -45,10 +49,21 @@ const FOR_THE_FAMILY = new Set(['tommaso-pediatra-2026-10-07', 'tommaso-vaccinaz
 for (const p of truth.family.people) {
   const aliases = ALSO_CALLED[p.id] ?? null;
   if (!byName.has(p.name)) {
-    const r = await fetch(`${url}/api/people`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: p.name, born: p.born, aliases }) });
+    const age = (Date.now() - Date.parse(p.born)) / (365.25 * 86_400_000);
+    const r = await fetch(`${url}/api/people`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: p.name, born: p.born, aliases, role: age < 18 ? 'child' : 'adult' }) });
     byName.set(p.name, (await r.json()).id);
   } else if (aliases && !people.find((x) => x.name === p.name)?.aliases) {
     await fetch(`${url}/api/people/${byName.get(p.name)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ aliases }) });
+  }
+}
+
+// a PIN for whoever cannot sign in yet (demo only: the PIN comes from the environment, never printed)
+if (process.env.FL_DEMO_PIN && (status.demo || status.mock)) {
+  const canSignIn = new Set(((await (await fetch(`${url}/api/people`)).json()).people ?? []).filter((p) => p.hasPin).map((p) => p.id));
+  for (const id of byName.values()) {
+    if (canSignIn.has(id)) continue;
+    const r = await fetch(`${url}/api/people/${id}/pin`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: process.env.FL_DEMO_PIN }) });
+    if (!r.ok) console.log(`! PIN for ${id}: HTTP ${r.status}`);
   }
 }
 

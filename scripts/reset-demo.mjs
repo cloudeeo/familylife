@@ -7,7 +7,8 @@
 //   --empty   only empty it
 //
 // It refuses any FamilyLife that is not the demo copy (DEMO=1): this script
-// deletes everything it finds.
+// deletes everything it finds, except the admin it signs in as (FL_PERSON).
+// FL_DEMO_PIN gives every new person a PIN (scripts/load-corpus.mjs).
 
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -42,9 +43,11 @@ if (!status.demo) {
 
 const { documents } = await api('documents');
 for (const d of documents) await api(`documents/${d.id}`, { method: 'DELETE' });
-const { people } = await api('people');
+// everyone but the person running the reset: the demo keeps its admin
+const me = (await api('session')).person?.id;
+const people = (await api('people')).people.filter((p) => p.id !== me);
 for (const p of people) await api(`people/${p.id}`, { method: 'DELETE' });
-console.log(`demo emptied: ${documents.length} documents, ${people.length} people`);
+console.log(`demo emptied: ${documents.length} documents, ${people.length} people${me ? ' (the admin running it stays)' : ''}`);
 if (args.includes('--empty')) process.exit(0);
 
 const load = join(dirname(fileURLToPath(import.meta.url)), 'load-corpus.mjs');

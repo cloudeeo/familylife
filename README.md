@@ -143,11 +143,15 @@ person's page.
 
 The scripts in [scripts/](scripts/) (corpus loading, import, measurements)
 sign in as one person with `FL_PERSON` and `FL_PIN` in the environment.
+To fill the demo: set up its first admin on the page, then
+`FL_PERSON=<admin> FL_PIN=<pin> FL_DEMO_PIN=<pin> node scripts/reset-demo.mjs`;
+`FL_DEMO_PIN` gives the other people of the fictional family a PIN, so every
+face shows on the sign-in page and the console.
 
 Services on the home server: [deploy/](deploy/) holds `familylife.service`
 (port 8101, HTTPS 8448 on the tailnet) and `familylife-demo.service` (port
-8102, HTTPS 8449). They are not installed yet; HealthFile still serves the
-family until its archive moves over (M3).
+8102, HTTPS 8449). The demo runs; the family's own copy is not installed
+yet, and HealthFile still serves the family until its archive moves over (M3).
 
 ## API
 
