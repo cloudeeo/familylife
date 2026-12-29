@@ -99,6 +99,9 @@ function eventRow(e, data) {
   return li;
 }
 
+/** The form for a new event, outside the calendar page (the home page). */
+export const newEventForm = (today, done) => eventForm(null, { today }, done);
+
 /** Add (e = null) or change an event. */
 function eventForm(e, data, done) {
   const { el, api, t, toast, state } = ctx;

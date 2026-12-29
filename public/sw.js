@@ -1,7 +1,7 @@
 // Offline shell only: the page, its script, styles and icon. Documents and
 // API answers are never cached here; they stay on the server.
-const SHELL = 'familylife-shell-v4';
-const FILES = ['./', 'index.html', 'app.js', 'i18n.js', 'audio.js', 'voice.js', 'plausible.js', 'pcm-worklet.js', 'style.css', 'icon.svg', 'manifest.webmanifest', 'console.html', 'console.js', 'console-i18n.js', 'console.css', 'console.webmanifest', 'calendar.js', 'calendar-i18n.js'];
+const SHELL = 'familylife-shell-v5';
+const FILES = ['./', 'index.html', 'app.js', 'i18n.js', 'audio.js', 'voice.js', 'plausible.js', 'pcm-worklet.js', 'style.css', 'icon.svg', 'manifest.webmanifest', 'console.html', 'console.js', 'console-i18n.js', 'console.css', 'console.webmanifest', 'calendar.js', 'calendar-i18n.js', 'notes.js', 'notes-i18n.js'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== SHELL).map((k) => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', (e) => {

@@ -82,6 +82,14 @@ which becomes its **Health** module. The plan is in [SPEC.md](SPEC.md):
   for review, marked "to confirm". Each event has an owner and a visibility,
   those of its document when it comes from one, and the same rule as the
   documents decides who sees it.
+- **Board, notes and lists.** The home page opens a new event, a note or
+  list, or a post-it in one tap. Post-its go on the family's board: everyone
+  reads them, on the kitchen console too, and they can stay up until a date.
+  Notes and lists (a shopping list) have the same visibility rule as events;
+  whoever sees a list may tick it, add to it and clear what is done, while
+  renaming or deleting it is for whoever wrote it or an adult. The console
+  shows the board and the family's lists: anyone may tick a line there, and
+  writing a post-it asks who is writing (a face and a PIN).
 - **Phones.** Each person can link a phone (on their page, or the admin for
   anyone): a user name and an app password, shown once, revocable. The
   phone's own calendar app then shows, with reminders, the events that
@@ -145,7 +153,7 @@ Requirements, as for HealthFile:
 - a `qvac serve` with a vision model, a text model and an embedding model.
 
 ```bash
-npm test                 # 101 tests, mock mode, no models needed (the phone tests use Radicale when it is installed)
+npm test                 # 107 tests, mock mode, no models needed (the phone tests use Radicale when it is installed)
 npm run dev              # mock mode on http://127.0.0.1:8101: a fictional family, PIN 1234 for everyone
 node src/server.js       # real mode: qvac serve on 127.0.0.1:11434, key in ~/qvac-lab/api-key.txt
 ```
@@ -208,14 +216,19 @@ As HealthFile's ([docs/HEALTH.md](docs/HEALTH.md#api)), plus:
 | `GET /api/calendar?from=&to=&personId=` | events the viewer may see (each with `canEdit`), dates still to confirm, whether phones are linked |
 | `POST /api/events` | `{ title, date, time?, endDate?, type, visibility, personId?, notes? }`; a child adds events for themselves only |
 | `GET`, `PATCH`, `DELETE /api/events/<id>` | an event; changed or deleted by its owner, or by an adult when it is shared, a child's or nobody's. An event from a document keeps the document's person and visibility |
+| `GET /api/notes` | notes and lists the viewer may see, and the board (post-its still up today); each with `canEdit` |
+| `POST /api/notes` | a note `{ title?, body?, items?: [text], visibility, personId? }` or a post-it `{ kind: 'post', body, color?, until? }` (always the family's) |
+| `GET`, `PATCH`, `DELETE /api/notes/<id>` | changed or deleted by whoever wrote it, or by an adult (as for events) |
+| `POST /api/notes/<id>/items`, `PATCH`/`DELETE /api/notes/<id>/items/<item>`, `POST /api/notes/<id>/clear` | a list's lines: whoever sees the list, the console included |
 | `POST /api/documents/<id>/confirm` | also `dates: [{ what, date, time?, type }]`: the dates to file as events (default: all those read) |
 | `GET`, `POST`, `DELETE /api/people/<id>/phone` | your own phone, or anyone's as admin: its user name; `POST` makes a new app password and returns it once; `DELETE` unlinks |
 | `/dav/…`, `/.well-known/caldav` | CalDAV for the phones (HTTP Basic: user name and app password), passed to Radicale |
 
 Every other `/api/` route answers `401` without a session. A console with
 nobody signed in may call only its home, `GET /api/status`, a photo upload
-(`POST /api/documents`), `POST /api/ask` and the two voice routes; everything
-else answers `401`. Requests that
+(`POST /api/documents`), `POST /api/ask`, the two voice routes, `GET
+/api/notes` and the lines of the family's lists; everything else answers
+`401`. Requests that
 change something are refused (`403`) when the browser says they come from
 another site.
 

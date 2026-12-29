@@ -202,6 +202,22 @@ CREATE TABLE IF NOT EXISTS dav_collections (
   sync_token TEXT,
   PRIMARY KEY (dav_user, collection)
 );
+-- notes and lists (a shopping list), and post-its on the family's board (always seen by everyone)
+CREATE TABLE IF NOT EXISTS notes (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  title TEXT,
+  body TEXT,
+  items TEXT,
+  color TEXT,
+  person_id TEXT REFERENCES people(id) ON DELETE SET NULL,
+  visibility TEXT NOT NULL,
+  until TEXT,
+  created_by TEXT,
+  created TEXT NOT NULL,
+  updated TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS notes_kind ON notes(kind, updated);
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT
@@ -676,6 +692,75 @@ export class Store {
     return [...events, ...proposed].sort((a, b) => (a.date + (a.time ?? '')).localeCompare(b.date + (b.time ?? ''))).slice(0, limit);
   }
 
+  // Notes, lists and the board ---------------------------------------------------
+
+  /** @param {{ kind: 'note'|'post', title?, body?, items?: string[], color?, personId?, visibility, until?, createdBy? }} n */
+  addNote(n) {
+    const t = nowIso();
+    const id = randomUUID();
+    const items = (n.items ?? []).map((text) => newItem(text, n.createdBy));
+    this.db
+      .prepare('INSERT INTO notes (id, kind, title, body, items, color, person_id, visibility, until, created_by, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, n.kind, n.title ?? null, n.body ?? null, JSON.stringify(items), n.color ?? null, n.personId ?? null, n.visibility, n.until ?? null, n.createdBy ?? null, t, t);
+    return this.getNote(id);
+  }
+
+  getNote(id) {
+    const r = this.db.prepare('SELECT * FROM notes WHERE id = ?').get(id);
+    return r ? rowToNote(r) : null;
+  }
+
+  /** Notes and lists (kind 'note'), or the board (kind 'post': only those still up on `today`). */
+  listNotes({ kind = 'note', today = null, scope = null } = {}) {
+    const where = ['n.kind = ?'];
+    const args = [kind];
+    if (kind === 'post' && today) {
+      where.push('(n.until IS NULL OR n.until >= ?)');
+      args.push(today);
+    }
+    if (scope) {
+      where.push(scope.sql);
+      args.push(...scope.args);
+    }
+    const order = kind === 'post' ? 'n.created DESC' : 'n.updated DESC';
+    return this.db.prepare(`SELECT n.* FROM notes n WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT 200`).all(...args).map(rowToNote);
+  }
+
+  updateNote(id, fields) {
+    const map = { title: 'title', body: 'body', color: 'color', personId: 'person_id', visibility: 'visibility', until: 'until' };
+    const cols = [];
+    const vals = [];
+    for (const [k, v] of Object.entries(fields)) {
+      if (!(k in map) || v === undefined) continue;
+      if (k === 'visibility' && !VISIBILITIES.includes(v)) throw new Error('unknown visibility');
+      cols.push(`${map[k]} = ?`);
+      vals.push(v);
+    }
+    if (cols.length) this.db.prepare(`UPDATE notes SET ${cols.join(', ')}, updated = ? WHERE id = ?`).run(...vals, nowIso(), id);
+    return this.getNote(id);
+  }
+
+  removeNote(id) {
+    return this.db.prepare('DELETE FROM notes WHERE id = ?').run(id).changes > 0;
+  }
+
+  /**
+   * Change a note's list in one step (node:sqlite is synchronous, so two phones ticking
+   * the same list never lose each other's ticks). `fn` gets the items and returns them.
+   */
+  changeItems(id, fn) {
+    const n = this.getNote(id);
+    if (!n) return null;
+    const items = fn(n.items.map((x) => ({ ...x })));
+    this.db.prepare('UPDATE notes SET items = ?, updated = ? WHERE id = ?').run(JSON.stringify(items.slice(0, 300)), nowIso(), id);
+    return this.getNote(id);
+  }
+
+  /** A person's own private notes go with them. */
+  removeNotesOf(personId) {
+    return this.db.prepare("DELETE FROM notes WHERE person_id = ? AND visibility = 'owner'").run(personId).changes;
+  }
+
   // Calendar -------------------------------------------------------------------
 
   /** @param {{ uid?, personId?, visibility, module?, documentId?, type?, title, date, time?, endDate?, endTime?, notes?, source, createdBy? }} e */
@@ -881,12 +966,12 @@ export function visibilityScope(viewer) {
  * The same rule for the calendar, on `events e`: an event has its own owner and visibility
  * (those of its document when it comes from one). An event with no owner is the adults'.
  */
-export function eventScope(viewer) {
-  if (viewer.role === 'console') return { sql: "e.visibility = 'family'", args: [] };
+export function eventScope(viewer, a = 'e') {
+  if (viewer.role === 'console') return { sql: `${a}.visibility = 'family'`, args: [] };
   const adult = viewer.role === 'admin' || viewer.role === 'adult';
-  if (!adult) return { sql: "(e.visibility = 'family' OR e.person_id = ?)", args: [viewer.id] };
+  if (!adult) return { sql: `(${a}.visibility = 'family' OR ${a}.person_id = ?)`, args: [viewer.id] };
   return {
-    sql: "(e.visibility IN ('family', 'adults') OR e.person_id = ? OR e.person_id IS NULL OR (e.visibility = 'owner' AND e.person_id IN (SELECT id FROM people WHERE role = 'child')))",
+    sql: `(${a}.visibility IN ('family', 'adults') OR ${a}.person_id = ? OR ${a}.person_id IS NULL OR (${a}.visibility = 'owner' AND ${a}.person_id IN (SELECT id FROM people WHERE role = 'child')))`,
     args: [viewer.id],
   };
 }
@@ -898,7 +983,18 @@ class ScopedStore {
     this.viewer = viewer;
     this.scope = visibilityScope(viewer);
     this.escope = eventScope(viewer);
+    // notes and lists: seen as events are
+    this.nscope = eventScope(viewer, 'n');
     this.db = store.db;
+  }
+  listNotes(o = {}) {
+    // the board is the family's: every post-it is seen by everyone
+    return this.base.listNotes({ ...o, scope: o.kind === 'post' ? null : this.nscope });
+  }
+  getNote(id) {
+    const n = this.base.getNote(id);
+    if (!n || n.kind === 'post') return n;
+    return this.db.prepare(`SELECT 1 FROM notes n WHERE n.id = ? AND ${this.nscope.sql}`).get(id, ...this.nscope.args) ? n : null;
   }
   // people are not secret inside the family: names and colours are shown to everyone signed in
   listPeople() {
@@ -983,6 +1079,28 @@ export function cleanAliases(v) {
     .filter(Boolean)
     .slice(0, 8);
   return list.length ? list.join(', ').slice(0, 120) : null;
+}
+
+function newItem(text, by = null) {
+  return { id: randomUUID().slice(0, 8), text: String(text).trim().slice(0, 200), done: false, by: by ?? null };
+}
+export { newItem };
+
+function rowToNote(n) {
+  return {
+    id: n.id,
+    kind: n.kind,
+    title: n.title,
+    body: n.body,
+    items: n.items ? safeJson(n.items) ?? [] : [],
+    color: n.color,
+    personId: n.person_id,
+    visibility: n.visibility,
+    until: n.until,
+    createdBy: n.created_by,
+    created: n.created,
+    updated: n.updated,
+  };
 }
 
 function rowToEvent(e) {

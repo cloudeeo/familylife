@@ -5,7 +5,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, sep, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { redactDeep } from './redact.js';
-import { KINDS } from './store.js';
+import { KINDS, newItem } from './store.js';
 import { MODULES, MODULE_IDS, VISIBILITIES, ROLES, moduleOf, defaultVisibility } from './modules.js';
 import { COOKIE, CONSOLE_COOKIE, CONSOLE_DAYS, CONSOLE_SESSION_MS, PIN_RE, hashPin, verifyPin, lockMs, newToken, readCookie, sessionCookie, sameOrigin } from './auth.js';
 import { ACCEPTED } from './ingest/pages.js';
@@ -105,7 +105,13 @@ const CONSOLE_ALLOWED = [
   ['POST', /^\/api\/documents$/],
   ['POST', /^\/api\/ask$/],
   ['POST', /^\/api\/voice\/(transcribe|speak)$/],
+  // the kitchen's lists: tick off, add a line, clear what was bought
+  ['GET', /^\/api\/notes$/],
+  ['POST', /^\/api\/notes\/[0-9a-f-]{36}\/(items|clear)$/],
+  ['PATCH', /^\/api\/notes\/[0-9a-f-]{36}\/items\/[0-9a-f]{8}$/],
+  ['DELETE', /^\/api\/notes\/[0-9a-f-]{36}\/items\/[0-9a-f]{8}$/],
 ];
+const NOTE_COLORS = ['yellow', 'pink', 'blue', 'green', 'orange'];
 const isoDate = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) ? v : null);
 
 /**
@@ -118,6 +124,53 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
   const dav = calendar && config.caldavUrl ? davProxy({ store: base, sync: calendar, radicaleUrl: config.caldavUrl, now: () => deps.now(), log: () => {} }) : null;
   const ownerRole = (e) => (e.personId ? base.getPerson(e.personId)?.role : null);
   const mayEditEvent = (viewer, e) => canEditEvent(viewer, { ...e, ownerRole: ownerRole(e) });
+  /**
+   * May `viewer` change or remove note `n` (not its list: whoever sees a list may tick it)?
+   * A post-it: whoever wrote it, or an adult. A note: whoever wrote it, or as for an event.
+   */
+  const mayEditNote = (viewer, n) => {
+    if (!viewer) return true;
+    if (viewer.role === 'console') return false;
+    if (n.createdBy === viewer.id) return true;
+    if (n.kind === 'post') return isAdult(viewer);
+    return canEditEvent(viewer, { ...n, ownerRole: ownerRole(n) });
+  };
+  const noteOut = (viewer, n) => ({ ...n, canEdit: mayEditNote(viewer, n) });
+
+  /** A note or post-it as the page sends it. Returns { fields } or { error }. */
+  function noteInput(b, viewer, kind, partial = false) {
+    const f = {};
+    if ('title' in b) f.title = str(b.title, 120);
+    if ('body' in b) f.body = typeof b.body === 'string' && b.body.trim() ? b.body.trim().slice(0, kind === 'post' ? 500 : 5000) : null;
+    if ('color' in b) f.color = NOTE_COLORS.includes(b.color) ? b.color : null;
+    if ('until' in b) {
+      f.until = b.until ? isoDate(b.until) : null;
+      if (b.until && !f.until) return { error: 'until must be YYYY-MM-DD' };
+    }
+    if (kind === 'post') {
+      if (!partial && !f.body) return { error: 'a post-it needs a text' };
+      if (partial && 'body' in b && !f.body) return { error: 'a post-it needs a text' };
+      if (!partial) {
+        f.visibility = 'family';
+        f.personId = null;
+      }
+      return { fields: f };
+    }
+    if (!partial) {
+      f.items = Array.isArray(b.items) ? b.items.map((x) => str(x, 200)).filter(Boolean).slice(0, 300) : [];
+      if (!f.title && !f.body && !f.items.length) return { error: 'a note needs a title, a text or a list' };
+    }
+    if ('visibility' in b || !partial) {
+      f.visibility = b.visibility ?? 'family';
+      if (!VISIBILITIES.includes(f.visibility)) return { error: `visibility must be one of ${VISIBILITIES.join(', ')}` };
+    }
+    if ('personId' in b || !partial) {
+      f.personId = b.personId === undefined ? viewer?.id ?? null : b.personId;
+      if (f.personId !== null && !base.getPerson(f.personId)) return { error: 'unknown person' };
+      if (viewer && !isAdult(viewer) && f.personId !== viewer.id) return { error: 'a child writes notes for themselves' };
+    }
+    return { fields: f };
+  }
 
   /**
    * An event as the page sends it: checked and cleaned. `partial`: only the fields given.
@@ -476,6 +529,9 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
           console: device ? { name: device.name } : null,
           viewer: viewer && viewer.role !== 'console' ? personOut(viewer) : null,
           upcoming: store.upcomingDates({ from, to, limit: 40 }),
+          board: store.listNotes({ kind: 'post', today }).map((n) => noteOut(viewer, n)),
+          // lists with something on them come to the kitchen; text notes stay in the archive
+          lists: store.listNotes({ kind: 'note' }).filter((n) => n.items.length).map((n) => noteOut(viewer, n)),
           review,
           people: base.listPeople().map(personOut),
         });
@@ -570,6 +626,74 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
         return send(res, 405, 'method not allowed', { Allow: 'GET, PATCH, DELETE', 'Content-Type': 'text/plain' });
       }
 
+      // Notes, lists and the board
+      if (p === '/api/notes') {
+        if (m === 'GET') {
+          const today = isoDay(deps.now());
+          return sendJson(res, 200, {
+            today,
+            notes: store.listNotes({ kind: 'note' }).map((n) => noteOut(viewer, n)),
+            board: store.listNotes({ kind: 'post', today }).map((n) => noteOut(viewer, n)),
+          });
+        }
+        if (m === 'POST') {
+          const b = await jsonBody(req, res);
+          if (!b) return;
+          const kind = b.kind === 'post' ? 'post' : 'note';
+          const r = noteInput(b, viewer, kind);
+          if (r.error) return sendJson(res, 400, { error: r.error });
+          const n = base.addNote({ ...r.fields, kind, createdBy: viewer?.id ?? null });
+          return sendJson(res, 201, noteOut(viewer, n));
+        }
+        return send(res, 405, 'method not allowed', { Allow: 'GET, POST', 'Content-Type': 'text/plain' });
+      }
+      const nm = /^\/api\/notes\/([0-9a-f-]{36})(?:\/(clear|items)(?:\/([0-9a-f]{8}))?)?$/.exec(p);
+      if (nm) {
+        const n = store.getNote(nm[1]);
+        if (!n) return sendJson(res, 404, { error: 'not found' });
+        const [, id, sub, itemId] = nm;
+        const by = viewer && viewer.role !== 'console' ? viewer.id : null;
+        if (!sub) {
+          if (m === 'GET') return sendJson(res, 200, noteOut(viewer, n));
+          if (!mayEditNote(viewer, n)) return sendJson(res, 403, { error: 'only whoever wrote it or an adult can change this' });
+          if (m === 'PATCH') {
+            const b = await jsonBody(req, res);
+            if (!b) return;
+            const r = noteInput(b, viewer, n.kind, true);
+            if (r.error) return sendJson(res, 400, { error: r.error });
+            return sendJson(res, 200, noteOut(viewer, base.updateNote(id, r.fields)));
+          }
+          if (m === 'DELETE') {
+            base.removeNote(id);
+            return sendJson(res, 200, { ok: true });
+          }
+          return send(res, 405, 'method not allowed', { Allow: 'GET, PATCH, DELETE', 'Content-Type': 'text/plain' });
+        }
+        // the list: whoever may see it may tick it, add to it, clear it
+        if (n.kind !== 'note') return sendJson(res, 404, { error: 'a post-it has no list' });
+        if (sub === 'clear' && !itemId && m === 'POST') return sendJson(res, 200, noteOut(viewer, base.changeItems(id, (items) => items.filter((x) => !x.done))));
+        if (sub === 'items' && !itemId && m === 'POST') {
+          const b = await jsonBody(req, res, 16384);
+          if (!b) return;
+          const lines = (Array.isArray(b.items) ? b.items : [b.text]).map((x) => str(x, 200)).filter(Boolean).slice(0, 50);
+          if (!lines.length) return sendJson(res, 400, { error: 'text is required' });
+          if (n.items.length + lines.length > 300) return sendJson(res, 400, { error: 'a list holds at most 300 lines' });
+          return sendJson(res, 201, noteOut(viewer, base.changeItems(id, (items) => [...items, ...lines.map((x) => newItem(x, by))])));
+        }
+        if (sub === 'items' && itemId) {
+          if (!n.items.some((x) => x.id === itemId)) return sendJson(res, 404, { error: 'not found' });
+          if (m === 'PATCH') {
+            const b = await jsonBody(req, res);
+            if (!b) return;
+            const text = 'text' in b ? str(b.text, 200) : undefined;
+            if ('text' in b && !text) return sendJson(res, 400, { error: 'text is required' });
+            return sendJson(res, 200, noteOut(viewer, base.changeItems(id, (items) => items.map((x) => (x.id === itemId ? { ...x, ...(text ? { text } : {}), ...('done' in b ? { done: !!b.done, doneBy: b.done ? by : null } : {}) } : x)))));
+          }
+          if (m === 'DELETE') return sendJson(res, 200, noteOut(viewer, base.changeItems(id, (items) => items.filter((x) => x.id !== itemId))));
+        }
+        return send(res, 405, 'method not allowed', { 'Content-Type': 'text/plain' });
+      }
+
       // A person's phone: user name and app password for the calendars (CalDAV through /dav)
       const pm = /^\/api\/people\/([0-9a-f-]{36})\/phone$/.exec(p);
       if (pm) {
@@ -658,6 +782,7 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
           if (lastAdmin(id)) return sendJson(res, 409, { error: 'the family needs at least one admin' });
           // their private events go with them, and their phone's calendars
           for (const e of base.listEvents({ personId: id })) if (e.visibility === 'owner') base.deleteEvent(e.id);
+          base.removeNotesOf(id);
           const acct = base.davAccount(id);
           if (acct) await calendar?.dropUser(acct.user);
           const ok = base.removePerson(id);

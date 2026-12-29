@@ -1,6 +1,6 @@
 // FamilyLife page: hash routes, no framework. Without a session it shows the
 // sign-in (or the first setup) instead of the routes. Routes:
-//   #/                 people and the family's documents
+//   #/                 the board, notes and lists, people and the family's documents
 //   #/add              upload (camera or file)
 //   #/review           documents waiting for review
 //   #/ask              questions answered from the documents, with sources
@@ -12,6 +12,7 @@ import { implausible } from './plausible.js';
 import { Recorder, Reader, micSupported } from './voice.js';
 import { t, setLang, getLang, detectLang, storedLang, onLangChange, fmtDate, fmtNumber, UI_LANGS } from './i18n.js';
 import * as calendar from './calendar.js';
+import * as notes from './notes.js';
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');
@@ -208,7 +209,8 @@ function docItem(d) {
 /** Adding people is the admin's, once sign-in is on (the server refuses the others anyway). */
 const canAddPeople = () => !state.session?.auth || state.session.person?.role === 'admin';
 
-function renderHome() {
+async function renderHome() {
+  const board = await notes.load();
   const counts = Object.fromEntries(state.people.map((p) => [p.id, state.docs.filter((d) => d.personId === p.id).length]));
   const people = el('section', { class: 'card' },
     el('h2', {}, t('people.title')),
@@ -229,7 +231,15 @@ function renderHome() {
     el('h2', {}, t('timeline.title'), el('span', { class: 'sub', text: t('people.docs', { n: shown.length }) })),
     chips,
     shown.length ? el('ul', { class: 'list' }, shown.slice(0, 60).map(docItem)) : el('p', { class: 'empty', text: t('timeline.empty') }));
-  return [hero(), people, docs];
+  // one form at a time (event, note, post-it) opens here, under the welcome block
+  const slot = el('div', { class: 'home-slot' });
+  const today = board?.today;
+  const quick = {
+    event: () => notes.openForm(slot, el('section', { class: 'card' }, el('h2', { text: t('home.newEvent') }), calendar.newEventForm(today ?? new Date().toISOString().slice(0, 10), () => slot.replaceChildren()))),
+    note: board ? () => notes.openForm(slot, notes.newNoteForm()) : null,
+    post: board ? () => notes.openForm(slot, notes.newPostForm()) : null,
+  };
+  return [hero(quick), slot, board ? notes.boardSection(board, slot) : null, board ? notes.notesSection(board, slot) : null, people, docs].filter(Boolean);
 }
 
 /** "Runs locally on QVAC: reads with qwen35-4b, searches with embgemma", with QVAC linked. */
@@ -240,7 +250,7 @@ function engineLine(models) {
 }
 
 // The welcome block: title, what it does in one sentence, the numbers, three steps
-function hero() {
+function hero(quick = {}) {
   const c = state.status?.counts ?? {};
   const filed = c.documents?.filed ?? 0;
   const toReview = state.docs.filter((d) => d.state === 'review' || d.state === 'failed').length;
@@ -254,6 +264,9 @@ function hero() {
       state.status?.models?.reader ? engineLine(state.status.models) : null,
       el('div', { class: 'hero-actions' },
         el('a', { class: 'btn', href: '#/add' }, iconCamera(), t('hero.cta')),
+        quick.event ? el('button', { type: 'button', class: 'btn ghost', onclick: quick.event, text: `+ ${t('home.newEvent')}` }) : null,
+        quick.note ? el('button', { type: 'button', class: 'btn ghost', onclick: quick.note, text: `+ ${t('home.newNote')}` }) : null,
+        quick.post ? el('button', { type: 'button', class: 'btn ghost', onclick: quick.post, text: `+ ${t('home.newPost')}` }) : null,
         toReview ? el('a', { class: 'btn ghost', href: '#/review', text: t('hero.review', { n: toReview }) }) : null),
       el('div', { class: 'stats' }, stat(filed, 'hero.stat.docs'), stat(c.people ?? state.people.length, 'hero.stat.people'), stat(c.measurements ?? 0, 'hero.stat.values'))),
     el('div', { class: 'hero-art', 'aria-hidden': 'true' }, illustration()),
@@ -1053,3 +1066,4 @@ function showSignIn() {
 void UI_LANGS;
 // the calendar module uses the page's own helpers (module bodies run before the async start above awaits)
 calendar.setup({ el, api, t, toast, fmtDate, state, personOf, colorOf, initials, render, getLang });
+notes.setup({ el, api, t, toast, fmtDate, state, personOf, colorOf, initials, render });

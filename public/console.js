@@ -10,6 +10,7 @@
 
 import { t, setLang, detectLang, storedLang, getLang, fmtDate, locale } from './i18n.js';
 import './console-i18n.js';
+import './notes-i18n.js';
 import { Recorder, Reader, micSupported } from './voice.js';
 
 const IDLE_MS = 120_000;
@@ -170,7 +171,7 @@ async function render() {
     toast(t('console.offline'));
     return;
   }
-  screen.replaceChildren(header(), el('div', { class: 'main' }, upcoming(), actions()), peopleRow());
+  screen.replaceChildren(header(), el('div', { class: 'main' }, upcoming(), kitchen(), actions()), peopleRow());
 }
 
 function greeting() {
@@ -262,6 +263,97 @@ function peopleRow() {
   return el('nav', { class: 'people', 'aria-label': t('console.who') },
     el('span', { class: 'label', text: t('console.who') }),
     state.home.people.map((x) => el('button', { type: 'button', class: `face${p?.id === x.id ? ' me' : ''}`, onclick: () => (p?.id === x.id ? null : pinSheet(x, { then: () => render() })) }, avatar(x), firstName(x.name))));
+}
+
+// The board and the lists ------------------------------------------------------------
+//
+// Everyone at the console reads the post-its and may tick, add or clear a list's lines;
+// writing a post-it needs a person (a face and a PIN), so the board says who wrote what.
+
+const NOTE_COLORS = ['yellow', 'pink', 'blue', 'green', 'orange'];
+
+function kitchen() {
+  // a server not yet restarted after an update sends no board: an empty one, not a broken screen
+  const h = { board: [], lists: [], ...state.home };
+  const people = new Map(h.people.map((p) => [p.id, p]));
+  const post = (n) => el('article', { class: `postit c-${n.color || 'yellow'}${n.canEdit ? ' editable' : ''}` },
+    el('p', { class: 'txt', text: n.body }),
+    el('footer', {}, n.createdBy && people.get(n.createdBy) ? firstName(people.get(n.createdBy).name) : '', n.until ? el('span', { text: ` · ${fmtDate(n.until, { day: 'numeric', month: 'short' })}` }) : null),
+    n.canEdit ? el('button', { type: 'button', class: 'x', 'aria-label': t('board.remove'), text: '×', onclick: () => noteCall(`notes/${n.id}`, { method: 'DELETE' }) }) : null);
+  const board = el('section', { class: 'card board' },
+    el('h2', {}, t('console.board'), el('button', { type: 'button', class: 'pill-btn small', onclick: newPost }, '+ ', t('console.board.add'))),
+    h.board.length ? el('div', { class: 'postits' }, h.board.map(post)) : el('p', { class: 'empty small', text: t('console.board.empty') }));
+  const lists = el('section', { class: 'card lists' },
+    el('h2', {}, t('console.lists')),
+    h.lists.length ? el('div', { class: 'list-scroll' }, h.lists.map(listCard)) : el('p', { class: 'empty small', text: t('console.lists.empty') }));
+  return el('div', { class: 'kitchen' }, board, lists);
+}
+
+function listCard(n) {
+  const done = n.items.filter((x) => x.done).length;
+  const add = el('input', { type: 'text', maxlength: '200', placeholder: t('notes.addItem'), enterkeyhint: 'done' });
+  return el('div', { class: 'klist' },
+    el('h3', {}, n.title || t('notes.untitledList'), done ? el('button', { type: 'button', class: 'clear', onclick: () => noteCall(`notes/${n.id}/clear`, { method: 'POST' }), text: t('notes.clearDone', { n: done }) }) : null),
+    el('ul', {}, n.items.map((x) => el('li', {},
+      el('button', { type: 'button', class: `item${x.done ? ' done' : ''}`, 'aria-pressed': String(x.done), onclick: () => noteCall(`notes/${n.id}/items/${x.id}`, { method: 'PATCH', body: { done: !x.done } }) },
+        el('span', { class: 'box', 'aria-hidden': 'true', text: x.done ? '✓' : '' }), el('span', { class: 'txt', text: x.text }))))),
+    el('form', { class: 'add-line', onsubmit: (e) => {
+      e.preventDefault();
+      if (add.value.trim()) noteCall(`notes/${n.id}/items`, { method: 'POST', body: { text: add.value } });
+    } }, add, el('button', { type: 'submit', class: 'pill-btn small', text: '+' })));
+}
+
+async function noteCall(path, opts) {
+  try {
+    await api(path, opts);
+    await render();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+/** A new post-it: with nobody signed in, first who is writing (a face, then the PIN). */
+function newPost() {
+  if (me() || !state.session.auth) return postSheet();
+  openSheet(el('div', { class: 'panel' },
+    closeBtn(),
+    el('h2', { text: t('console.board.who') }),
+    el('div', { class: 'people', style: { flexWrap: 'wrap', marginTop: '22px' } },
+      state.home.people.map((p) => el('button', { type: 'button', class: 'face', onclick: () => pinSheet(p, { then: async () => (await render(), postSheet()) }) }, avatar(p), firstName(p.name))))));
+}
+
+function postSheet() {
+  let color = 'yellow';
+  const text = el('textarea', { rows: '4', maxlength: '500', placeholder: t('board.placeholder'), class: 'post-text' });
+  const sw = el('div', { class: 'swatches' });
+  const paint = () => {
+    for (const b of sw.children) b.classList.toggle('on', b.dataset.c === color);
+  };
+  for (const c of NOTE_COLORS) {
+    const b = el('button', { type: 'button', class: `sw c-${c}`, 'aria-label': t(`board.c.${c}`), onclick: () => ((color = c), paint()) });
+    b.dataset.c = c;
+    sw.append(b);
+  }
+  paint();
+  const save = el('button', { type: 'button', class: 'pill-btn accent', text: t('notes.save'), onclick: async () => {
+    if (!text.value.trim()) return text.focus();
+    save.disabled = true;
+    try {
+      await api('notes', { method: 'POST', body: { kind: 'post', body: text.value, color } });
+      closeSheet();
+      await render();
+    } catch (e) {
+      save.disabled = false;
+      toast(e.message);
+    }
+  } });
+  openSheet(el('div', { class: 'panel post-panel' },
+    closeBtn(),
+    el('h2', { text: t('board.add') }),
+    el('p', { class: 'lead', text: t('board.everyone') }),
+    text, sw,
+    el('div', { class: 'row-btns' }, save)));
+  setTimeout(() => text.focus(), 50);
 }
 
 // Sheets --------------------------------------------------------------------------
