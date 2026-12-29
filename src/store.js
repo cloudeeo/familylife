@@ -149,6 +149,63 @@ CREATE TABLE IF NOT EXISTS sessions (
   seen TEXT NOT NULL,
   agent TEXT
 );
+-- the calendar (M1): dates confirmed from documents, added on the page, or added on a phone
+CREATE TABLE IF NOT EXISTS events (
+  id TEXT PRIMARY KEY,
+  uid TEXT NOT NULL UNIQUE,
+  person_id TEXT REFERENCES people(id) ON DELETE SET NULL,
+  visibility TEXT NOT NULL,
+  module TEXT,
+  document_id TEXT REFERENCES documents(id) ON DELETE SET NULL,
+  type TEXT NOT NULL DEFAULT 'other',
+  title TEXT NOT NULL,
+  date TEXT NOT NULL,
+  time TEXT,
+  end_date TEXT,
+  end_time TEXT,
+  notes TEXT,
+  source TEXT NOT NULL,
+  created_by TEXT,
+  done INTEGER NOT NULL DEFAULT 0,
+  seq INTEGER NOT NULL DEFAULT 0,
+  dirty INTEGER NOT NULL DEFAULT 1,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  created TEXT NOT NULL,
+  updated TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_date ON events(date);
+CREATE INDEX IF NOT EXISTS events_document ON events(document_id);
+-- where each event is written in Radicale: one copy per person who may see it
+CREATE TABLE IF NOT EXISTS event_copies (
+  event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  dav_user TEXT NOT NULL,
+  collection TEXT NOT NULL,
+  href TEXT NOT NULL,
+  etag TEXT,
+  PRIMARY KEY (event_id, dav_user)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS event_copies_href ON event_copies(href);
+-- a phone's access to its person's calendars: a user name and an app password (only its hash)
+CREATE TABLE IF NOT EXISTS dav_accounts (
+  person_id TEXT PRIMARY KEY REFERENCES people(id) ON DELETE CASCADE,
+  user TEXT NOT NULL UNIQUE,
+  secret_hash TEXT,
+  created TEXT NOT NULL,
+  last_used TEXT,
+  failures INTEGER NOT NULL DEFAULT 0,
+  locked_until TEXT
+);
+-- how far each Radicale collection has been read (RFC 6578 sync token)
+CREATE TABLE IF NOT EXISTS dav_collections (
+  dav_user TEXT NOT NULL,
+  collection TEXT NOT NULL,
+  sync_token TEXT,
+  PRIMARY KEY (dav_user, collection)
+);
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
 -- shared screens (the kitchen iPad): a device cookie that shows what the whole family may see
 CREATE TABLE IF NOT EXISTS consoles (
   id TEXT PRIMARY KEY,
@@ -199,6 +256,14 @@ export class Store {
     // a sign-in on a shared console ends by itself
     const scols = this.db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name);
     if (!scols.includes('expires')) this.db.exec('ALTER TABLE sessions ADD COLUMN expires TEXT');
+    // M1: documents filed before the calendar existed bring their dates into it, once
+    if (!this.getMeta('events_from_filed')) {
+      for (const d of this.db.prepare("SELECT id FROM documents WHERE state = 'filed'").all()) {
+        const dates = this.listItems(d.id, 'date').filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x.date ?? ''));
+        if (dates.length && !this.listEvents({ documentId: d.id }).length) this.replaceDocumentEvents(d.id, dates);
+      }
+      this.setMeta('events_from_filed', nowIso());
+    }
   }
 
   /**
@@ -586,25 +651,199 @@ export class Store {
   }
 
   /**
-   * The dates read from documents (payments due, appointments, expiries, trips) between
-   * `from` and `to` (YYYY-MM-DD, both included), soonest first. Documents still to be
-   * confirmed count too, marked by their state.
+   * What is coming between `from` and `to` (YYYY-MM-DD, both included), soonest first: the
+   * calendar's events, and the dates read from documents still waiting for review (proposed: true).
    */
-  upcomingDates({ from, to, limit = 50 }, scope = null) {
+  upcomingDates({ from, to, limit = 50 }, scope = null, escope = null) {
+    const events = this.listEvents({ from, to, limit }, escope).map((e) => ({
+      date: e.date, time: e.time, type: e.type, what: e.title, eventId: e.id, documentId: e.documentId, personId: e.personId, module: e.module, state: 'filed', proposed: false,
+      title: e.documentId ? this.db.prepare('SELECT title FROM documents WHERE id = ?').get(e.documentId)?.title ?? null : null,
+    }));
     const w = scope ? ` AND ${scope.sql}` : '';
     const rows = this.db
       .prepare(
         `SELECT i.data, d.id AS documentId, d.title, d.person_id AS personId, d.module, d.state
          FROM items i JOIN documents d ON d.id = i.document_id
-         WHERE i.kind = 'date' AND d.state IN ('review', 'filed')
+         WHERE i.kind = 'date' AND d.state = 'review'
            AND json_extract(i.data, '$.date') BETWEEN ? AND ?${w}
          ORDER BY json_extract(i.data, '$.date'), json_extract(i.data, '$.time') LIMIT ?`,
       )
       .all(from, to, ...(scope?.args ?? []), limit);
-    return rows.map(({ data, ...r }) => {
+    const proposed = rows.map(({ data, ...r }) => {
       const it = safeJson(data) ?? {};
-      return { date: it.date, time: it.time ?? null, type: it.type ?? 'other', what: it.what ?? null, ...r };
+      return { date: it.date, time: it.time ?? null, type: it.type ?? 'other', what: it.what ?? null, ...r, proposed: true };
     });
+    return [...events, ...proposed].sort((a, b) => (a.date + (a.time ?? '')).localeCompare(b.date + (b.time ?? ''))).slice(0, limit);
+  }
+
+  // Calendar -------------------------------------------------------------------
+
+  /** @param {{ uid?, personId?, visibility, module?, documentId?, type?, title, date, time?, endDate?, endTime?, notes?, source, createdBy? }} e */
+  addEvent(e) {
+    const t = nowIso();
+    const id = randomUUID();
+    this.db
+      .prepare('INSERT INTO events (id, uid, person_id, visibility, module, document_id, type, title, date, time, end_date, end_time, notes, source, created_by, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, e.uid ?? `${id}@familylife`, e.personId ?? null, e.visibility, e.module ?? null, e.documentId ?? null, e.type ?? 'other', String(e.title).slice(0, 200), e.date, e.time ?? null, e.endDate ?? null, e.endTime ?? null, e.notes ?? null, e.source, e.createdBy ?? null, t, t);
+    return this.getEvent(id);
+  }
+
+  getEvent(id) {
+    const r = this.db.prepare('SELECT * FROM events WHERE id = ?').get(id);
+    return r ? rowToEvent(r) : null;
+  }
+
+  eventByUid(uid) {
+    const r = this.db.prepare('SELECT * FROM events WHERE uid = ?').get(uid);
+    return r ? rowToEvent(r) : null;
+  }
+
+  /** Change an event: it is written again to every calendar it is in (dirty) with the next SEQUENCE. */
+  updateEvent(id, fields) {
+    const map = { personId: 'person_id', visibility: 'visibility', module: 'module', type: 'type', title: 'title', date: 'date', time: 'time', endDate: 'end_date', endTime: 'end_time', notes: 'notes', done: 'done' };
+    const cols = [];
+    const vals = [];
+    for (const [k, v] of Object.entries(fields)) {
+      if (!(k in map) || v === undefined) continue;
+      if (k === 'visibility' && !VISIBILITIES.includes(v)) throw new Error('unknown visibility');
+      cols.push(`${map[k]} = ?`);
+      vals.push(k === 'done' ? (v ? 1 : 0) : v);
+    }
+    if (!cols.length) return this.getEvent(id);
+    this.db.prepare(`UPDATE events SET ${cols.join(', ')}, seq = seq + 1, dirty = 1, updated = ? WHERE id = ?`).run(...vals, nowIso(), id);
+    return this.getEvent(id);
+  }
+
+  /** Gone for the family now; the row stays until its copies are deleted from the phones' calendars. */
+  deleteEvent(id) {
+    return this.db.prepare('UPDATE events SET deleted = 1, dirty = 1, updated = ? WHERE id = ? AND deleted = 0').run(nowIso(), id).changes > 0;
+  }
+
+  purgeEvent(id) {
+    this.db.prepare('DELETE FROM events WHERE id = ?').run(id);
+  }
+
+  markEventClean(id, seenUpdated) {
+    this.db.prepare('UPDATE events SET dirty = 0 WHERE id = ? AND updated = ?').run(id, seenUpdated);
+  }
+
+  /** Mark events for writing again (a person's calendars changed: a new phone, a new role). */
+  markAllEventsDirty() {
+    this.db.prepare('UPDATE events SET dirty = 1').run();
+  }
+
+  dirtyEvents(limit = 200) {
+    return this.db.prepare('SELECT * FROM events WHERE dirty = 1 ORDER BY updated LIMIT ?').all(limit).map(rowToEvent);
+  }
+
+  /** @param {{ from?, to?, personId?, documentId?, limit? }} f */
+  listEvents({ from, to, personId, documentId, limit = 500 } = {}, scope = null) {
+    const where = ['e.deleted = 0'];
+    const args = [];
+    if (scope) {
+      where.push(scope.sql);
+      args.push(...scope.args);
+    }
+    // an event that spans days counts on every one of them
+    if (from) {
+      where.push('COALESCE(e.end_date, e.date) >= ?');
+      args.push(from);
+    }
+    if (to) {
+      where.push('e.date <= ?');
+      args.push(to);
+    }
+    if (personId) {
+      where.push('e.person_id = ?');
+      args.push(personId);
+    }
+    if (documentId) {
+      where.push('e.document_id = ?');
+      args.push(documentId);
+    }
+    return this.db.prepare(`SELECT e.* FROM events e WHERE ${where.join(' AND ')} ORDER BY e.date, COALESCE(e.time, ''), e.title LIMIT ?`).all(...args, limit).map(rowToEvent);
+  }
+
+  canSeeEvent(viewer, id) {
+    if (!viewer) return !!this.db.prepare('SELECT 1 FROM events WHERE id = ? AND deleted = 0').get(id);
+    const s = eventScope(viewer);
+    return !!this.db.prepare(`SELECT 1 FROM events e WHERE e.id = ? AND e.deleted = 0 AND ${s.sql}`).get(id, ...s.args);
+  }
+
+  /** The dates confirmed with a document become its events (again: the old ones from it are replaced). */
+  replaceDocumentEvents(documentId, dates, createdBy = null) {
+    const d = this.getDocument(documentId);
+    if (!d) return [];
+    for (const e of this.listEvents({ documentId })) if (e.source === 'document') this.deleteEvent(e.id);
+    return dates.map((x) =>
+      this.addEvent({ personId: d.personId, visibility: d.visibility, module: d.module, documentId, type: x.type ?? 'other', title: x.what || d.title || 'Scadenza', date: x.date, time: x.time ?? null, endDate: x.endDate ?? null, endTime: x.endTime ?? null, source: 'document', createdBy }),
+    );
+  }
+
+  /** A document's person, visibility or module changed: its events follow. */
+  followDocument(documentId) {
+    const d = this.getDocument(documentId);
+    if (!d) return;
+    for (const e of this.listEvents({ documentId })) {
+      if (e.source !== 'document') continue;
+      if (e.personId !== d.personId || e.visibility !== d.visibility || e.module !== d.module) this.updateEvent(e.id, { personId: d.personId, visibility: d.visibility, module: d.module });
+    }
+  }
+
+  // where each event is in Radicale
+  listCopies(eventId) {
+    return this.db.prepare('SELECT dav_user AS user, collection, href, etag FROM event_copies WHERE event_id = ?').all(eventId).map((r) => ({ ...r }));
+  }
+  copyByHref(href) {
+    const r = this.db.prepare('SELECT event_id AS eventId, dav_user AS user, collection, href, etag FROM event_copies WHERE href = ?').get(href);
+    return r ? { ...r } : null;
+  }
+  setCopy(eventId, user, collection, href, etag) {
+    this.db.prepare('INSERT INTO event_copies (event_id, dav_user, collection, href, etag) VALUES (?, ?, ?, ?, ?) ON CONFLICT(event_id, dav_user) DO UPDATE SET collection = excluded.collection, href = excluded.href, etag = excluded.etag').run(eventId, user, collection, href, etag);
+  }
+  removeCopy(eventId, user) {
+    this.db.prepare('DELETE FROM event_copies WHERE event_id = ? AND dav_user = ?').run(eventId, user);
+  }
+
+  // phones
+  davAccount(personId) {
+    const r = this.db.prepare('SELECT person_id AS personId, user, secret_hash AS secretHash, created, last_used AS lastUsed, failures, locked_until AS lockedUntil FROM dav_accounts WHERE person_id = ?').get(personId);
+    return r ? { ...r } : null;
+  }
+  davAccountByUser(user) {
+    const r = this.db.prepare('SELECT person_id AS personId, user, secret_hash AS secretHash, created, last_used AS lastUsed, failures, locked_until AS lockedUntil FROM dav_accounts WHERE user = ?').get(user);
+    return r ? { ...r } : null;
+  }
+  listDavAccounts() {
+    return this.db.prepare('SELECT person_id AS personId, user, created, last_used AS lastUsed FROM dav_accounts WHERE secret_hash IS NOT NULL ORDER BY created').all().map((r) => ({ ...r }));
+  }
+  setDavAccount(personId, user, secretHash) {
+    this.db.prepare('INSERT INTO dav_accounts (person_id, user, secret_hash, created) VALUES (?, ?, ?, ?) ON CONFLICT(person_id) DO UPDATE SET secret_hash = excluded.secret_hash, failures = 0, locked_until = NULL').run(personId, user, secretHash, nowIso());
+    return this.davAccount(personId);
+  }
+  revokeDavAccount(personId) {
+    return this.db.prepare('UPDATE dav_accounts SET secret_hash = NULL WHERE person_id = ?').run(personId).changes > 0;
+  }
+  noteDavResult(user, ok, lockedUntil = null) {
+    if (ok) this.db.prepare('UPDATE dav_accounts SET failures = 0, locked_until = NULL, last_used = ? WHERE user = ?').run(nowIso(), user);
+    else this.db.prepare('UPDATE dav_accounts SET failures = failures + 1, locked_until = ? WHERE user = ?').run(lockedUntil, user);
+  }
+  syncToken(user, collection) {
+    return this.db.prepare('SELECT sync_token AS t FROM dav_collections WHERE dav_user = ? AND collection = ?').get(user, collection)?.t ?? null;
+  }
+  setSyncToken(user, collection, token) {
+    this.db.prepare('INSERT INTO dav_collections (dav_user, collection, sync_token) VALUES (?, ?, ?) ON CONFLICT(dav_user, collection) DO UPDATE SET sync_token = excluded.sync_token').run(user, collection, token);
+  }
+  forgetDavUser(user) {
+    this.db.prepare('DELETE FROM dav_collections WHERE dav_user = ?').run(user);
+    this.db.prepare('DELETE FROM event_copies WHERE dav_user = ?').run(user);
+  }
+
+  getMeta(key) {
+    return this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value ?? null;
+  }
+  setMeta(key, value) {
+    this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
   }
 
   /** Whether `viewer` may see document `id` (null viewer: yes). */
@@ -638,12 +877,27 @@ export function visibilityScope(viewer) {
   };
 }
 
+/**
+ * The same rule for the calendar, on `events e`: an event has its own owner and visibility
+ * (those of its document when it comes from one). An event with no owner is the adults'.
+ */
+export function eventScope(viewer) {
+  if (viewer.role === 'console') return { sql: "e.visibility = 'family'", args: [] };
+  const adult = viewer.role === 'admin' || viewer.role === 'adult';
+  if (!adult) return { sql: "(e.visibility = 'family' OR e.person_id = ?)", args: [viewer.id] };
+  return {
+    sql: "(e.visibility IN ('family', 'adults') OR e.person_id = ? OR e.person_id IS NULL OR (e.visibility = 'owner' AND e.person_id IN (SELECT id FROM people WHERE role = 'child')))",
+    args: [viewer.id],
+  };
+}
+
 /** The store seen by one person: every read goes through `visibilityScope`. */
 class ScopedStore {
   constructor(store, viewer) {
     this.base = store;
     this.viewer = viewer;
     this.scope = visibilityScope(viewer);
+    this.escope = eventScope(viewer);
     this.db = store.db;
   }
   // people are not secret inside the family: names and colours are shown to everyone signed in
@@ -692,7 +946,13 @@ class ScopedStore {
     return this.base.counts(this.scope);
   }
   upcomingDates(f) {
-    return this.base.upcomingDates(f, this.scope);
+    return this.base.upcomingDates(f, this.scope, this.escope);
+  }
+  listEvents(f = {}) {
+    return this.base.listEvents(f, this.escope);
+  }
+  getEvent(id) {
+    return this.base.canSeeEvent(this.viewer, id) ? this.base.getEvent(id) : null;
   }
   documentSha256(id) {
     return this.base.canSee(this.viewer, id) ? this.base.documentSha256(id) : null;
@@ -723,6 +983,32 @@ export function cleanAliases(v) {
     .filter(Boolean)
     .slice(0, 8);
   return list.length ? list.join(', ').slice(0, 120) : null;
+}
+
+function rowToEvent(e) {
+  return {
+    id: e.id,
+    uid: e.uid,
+    personId: e.person_id,
+    visibility: e.visibility,
+    module: e.module,
+    documentId: e.document_id,
+    type: e.type,
+    title: e.title,
+    date: e.date,
+    time: e.time,
+    endDate: e.end_date,
+    endTime: e.end_time,
+    notes: e.notes,
+    source: e.source,
+    createdBy: e.created_by,
+    done: !!e.done,
+    seq: e.seq,
+    dirty: !!e.dirty,
+    deleted: !!e.deleted,
+    created: e.created,
+    updated: e.updated,
+  };
 }
 
 function rowToDoc(d) {

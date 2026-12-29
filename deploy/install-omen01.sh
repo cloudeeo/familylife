@@ -16,6 +16,14 @@ else
 fi
 mkdir -p "$HOME/.config/systemd/user" "$HOME/.local/share/familylife"
 chmod 700 "$HOME/.local/share/familylife"
+# the calendar server (CalDAV) for the phones, in the user's own tools: no sudo
+if [ ! -x "$HOME/.local/bin/radicale" ]; then
+  command -v uv >/dev/null || { echo "uv not found: install it, or Radicale another way into ~/.local/bin"; exit 1; }
+  uv tool install radicale
+fi
+cp "$HOME/familylife/deploy/familylife-radicale.service" "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user enable --now familylife-radicale
 # systemd user units do not load nvm's PATH: write the absolute path of node into the unit
 NODE_BIN="$(command -v node)"
 [ -n "$NODE_BIN" ] || { echo "node not found in PATH"; exit 1; }
@@ -34,6 +42,9 @@ echo "Open https://<this machine's tailnet name>:8448/ from any device on the ta
 if [ "$DEMO" = 1 ]; then
   mkdir -p "$HOME/.local/share/familylife-demo"
   chmod 700 "$HOME/.local/share/familylife-demo"
+  cp "$HOME/familylife/deploy/familylife-radicale-demo.service" "$HOME/.config/systemd/user/"
+  systemctl --user daemon-reload
+  systemctl --user enable --now familylife-radicale-demo
   sed "s|^ExecStart=.*|ExecStart=$NODE_BIN src/server.js|" "$HOME/familylife/deploy/familylife-demo.service" > "$HOME/.config/systemd/user/familylife-demo.service"
   systemctl --user daemon-reload
   systemctl --user enable familylife-demo

@@ -11,6 +11,7 @@
 import { implausible } from './plausible.js';
 import { Recorder, Reader, micSupported } from './voice.js';
 import { t, setLang, getLang, detectLang, storedLang, onLangChange, fmtDate, fmtNumber, UI_LANGS } from './i18n.js';
+import * as calendar from './calendar.js';
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');
@@ -173,13 +174,14 @@ function route() {
   if (h === '/add') return { name: 'add' };
   if (h === '/review') return { name: 'review' };
   if (h === '/ask') return { name: 'ask' };
+  if (h === '/calendar') return { name: 'calendar' };
   if ((m = /^\/doc\/([0-9a-f-]{36})$/.exec(h))) return { name: 'doc', id: m[1] };
   if ((m = /^\/person\/([0-9a-f-]{36})\/series\/([a-z0-9_]+)$/.exec(h))) return { name: 'series', id: m[1], analyte: m[2] };
   if ((m = /^\/person\/([0-9a-f-]{36})$/.exec(h))) return { name: 'person', id: m[1] };
   return { name: 'home' };
 }
 
-const PAGES = { home: renderHome, add: renderAdd, review: renderReview, ask: renderAsk, doc: renderDoc, person: renderPerson, series: renderSeries };
+const PAGES = { home: renderHome, add: renderAdd, review: renderReview, ask: renderAsk, calendar: () => calendar.renderCalendar(), doc: renderDoc, person: renderPerson, series: renderSeries };
 let renderSeq = 0;
 async function render() {
   const r = route();
@@ -514,13 +516,15 @@ function docEditor(d) {
     meds.length ? el('div', {}, el('strong', { text: t('review.medications') }), ' ', meds.map((m) => el('span', { class: 'pill', text: [m.name, m.dose, m.schedule].filter(Boolean).join(' · ') }))) : null,
     fups.length ? el('div', {}, el('strong', { text: t('review.followUps') }), ' ', fups.map((f) => el('span', { class: 'pill', text: [f.what, f.when].filter(Boolean).join(': ') }))) : null,
     amount ? el('div', {}, el('strong', { text: t('review.amount') }), ' ', el('span', { class: 'pill', text: `${fmtNumber(amount.total, { minimumFractionDigits: 2 })} ${amount.currency || ''}` })) : null,
-    dates.length ? el('div', {}, el('strong', { text: t('dates.title') }), ' ', dates.map((x) => el('span', { class: 'pill', text: `${fmtDate(x.date)}${x.time ? ` ${x.time}` : ''}: ${x.what}` }))) : null,
+    // under review: the dates to put in the calendar, editable; filed: the events they became
+    reviewing ? calendar.reviewDates(d, form) : calendar.documentEvents(d) ?? (dates.length ? el('div', {}, el('strong', { text: t('dates.title') }), ' ', dates.map((x) => el('span', { class: 'pill', text: `${fmtDate(x.date)}${x.time ? ` ${x.time}` : ''}: ${x.what}` }))) : null),
   ];
 
   const save = async (confirmToo) => {
     try {
       const body = { personId: form.personId, date: form.date, kind: form.kind, title: form.title || null, issuer: form.issuer || null, measurements: form.measurements.filter((m) => m.name && m.name.trim()) };
       if (visTouched) body.visibility = form.visibility;
+      if (confirmToo && form.dates) body.dates = calendar.datesToSend(form);
       const r = await api(`documents/${d.id}${confirmToo ? '/confirm' : ''}`, { method: confirmToo ? 'POST' : 'PATCH', body });
       await refresh();
       if (r?.hidden) {
@@ -827,7 +831,8 @@ async function renderPerson({ id }) {
   const header = el('section', { class: 'card' },
     el('h2', {}, el('span', { class: 'av small', style: { background: colorOf(p) }, text: initials(p.name) }), p.name, el('span', { class: 'sub' }, p.born ? fmtDate(p.born) + ' · ' : '', t('people.docs', { n: docs.length }), p.role ? ' · ' + t(`role.${p.role}`) : '')),
     el('label', { class: 'field aliases' }, el('span', { text: t('people.aliases') }), aliases),
-    accessPanel(p));
+    accessPanel(p),
+    calendar.phonePanel(p));
   const values = el('section', { class: 'card' },
     el('h2', {}, t('values.title')),
     analytes.length ? el('div', { class: 'analytes' }, analytes.map((a) => {
@@ -1046,3 +1051,5 @@ function showSignIn() {
   }
 })();
 void UI_LANGS;
+// the calendar module uses the page's own helpers (module bodies run before the async start above awaits)
+calendar.setup({ el, api, t, toast, fmtDate, state, personOf, colorOf, initials, render, getLang });

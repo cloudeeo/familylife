@@ -15,6 +15,9 @@ import { LANGS } from './config.js';
 import { ask, questionLang } from './ask.js';
 import { voiceModels, checkWav, transcribe, speak, WAV_MAX_BYTES } from './voice.js';
 import { speakable } from './speech.js';
+import { utcToZoned } from './calendar/ics.js';
+import { canEditEvent } from './calendar/sync.js';
+import { davProxy, newAppPassword, hashSecret, davUserFor } from './calendar/proxy.js';
 
 export const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PUBLIC_DIR = join(ROOT, 'public');
@@ -93,11 +96,8 @@ export function canEdit(store, viewer, d) {
 }
 
 const str = (v, max = 200) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
-/** A day in the server's own time zone (the family's), as YYYY-MM-DD. */
-const isoDay = (ms) => {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
+const DATE_TYPES = ['due', 'appointment', 'expiry', 'travel', 'other'];
+const hhmm = (v) => (typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : null);
 /** What a shared console may call with nobody signed in. */
 const CONSOLE_ALLOWED = [
   ['GET', /^\/api\/status$/],
@@ -111,7 +111,66 @@ const isoDate = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) &
 /**
  * @param {object} o  { config, store, ingestor, deps, search, trace }
  */
-export function createHandler({ config, store: base, ingestor, deps, search, trace = null }) {
+export function createHandler({ config, store: base, ingestor, deps, search, trace = null, calendar = null }) {
+  /** A day in the family's time zone, as YYYY-MM-DD. */
+  const isoDay = (ms) => utcToZoned(ms, config.tz).date;
+  const kick = () => calendar?.kick();
+  const dav = calendar && config.caldavUrl ? davProxy({ store: base, sync: calendar, radicaleUrl: config.caldavUrl, now: () => deps.now(), log: () => {} }) : null;
+  const ownerRole = (e) => (e.personId ? base.getPerson(e.personId)?.role : null);
+  const mayEditEvent = (viewer, e) => canEditEvent(viewer, { ...e, ownerRole: ownerRole(e) });
+
+  /**
+   * An event as the page sends it: checked and cleaned. `partial`: only the fields given.
+   * Returns { fields } or { error }.
+   */
+  function eventInput(b, viewer, partial = false) {
+    const f = {};
+    if (!partial || 'title' in b) {
+      f.title = str(b.title, 200);
+      if (!f.title) return { error: 'title is required' };
+    }
+    if (!partial || 'date' in b) {
+      f.date = isoDate(b.date);
+      if (!f.date) return { error: 'date must be YYYY-MM-DD' };
+    }
+    if ('time' in b) {
+      f.time = b.time === null || b.time === '' ? null : hhmm(b.time);
+      if (f.time === null && b.time) return { error: 'time must be HH:MM' };
+    }
+    if ('endDate' in b) {
+      f.endDate = b.endDate ? isoDate(b.endDate) : null;
+      if (b.endDate && !f.endDate) return { error: 'endDate must be YYYY-MM-DD' };
+    }
+    if ('endTime' in b) f.endTime = b.endTime ? hhmm(b.endTime) : null;
+    if ('notes' in b) f.notes = str(b.notes, 2000);
+    if ('type' in b || !partial) {
+      f.type = DATE_TYPES.includes(b.type) ? b.type : 'other';
+    }
+    if ('done' in b) f.done = !!b.done;
+    if ('visibility' in b || !partial) {
+      f.visibility = b.visibility ?? 'family';
+      if (!VISIBILITIES.includes(f.visibility)) return { error: `visibility must be one of ${VISIBILITIES.join(', ')}` };
+    }
+    if ('personId' in b || !partial) {
+      f.personId = b.personId === undefined ? viewer?.id ?? null : b.personId;
+      if (f.personId !== null && !base.getPerson(f.personId)) return { error: 'unknown person' };
+      // a child keeps a calendar of their own: their events are theirs
+      if (viewer && !isAdult(viewer) && f.personId !== viewer.id) return { error: 'a child adds events for themselves' };
+    }
+    return { fields: f };
+  }
+
+  /** Dates to file with a document: those the review sent, else those that were read. */
+  function datesToFile(id, b) {
+    const src = Array.isArray(b.dates) ? b.dates : base.listItems(id, 'date');
+    const out = [];
+    for (const x of src.slice(0, 50)) {
+      const date = isoDate(x?.date);
+      if (!date) continue;
+      out.push({ what: str(x.what, 200), date, time: hhmm(x.time), type: DATE_TYPES.includes(x.type) ? x.type : 'other' });
+    }
+    return out;
+  }
   let modelsCache = { at: 0, value: null };
   async function models() {
     if (deps.now() - modelsCache.at < 5000 && modelsCache.value) return modelsCache.value;
@@ -123,7 +182,7 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
   function fullDocument(store, id) {
     const d = store.getDocument(id);
     if (!d) return null;
-    return { ...d, pageList: store.listPages(id).map(({ raw, ...p }) => p), measurements: store.listMeasurements({ documentId: id }), items: store.listItems(id) };
+    return { ...d, pageList: store.listPages(id).map(({ raw, ...p }) => p), measurements: store.listMeasurements({ documentId: id }), items: store.listItems(id), events: store.listEvents({ documentId: id }) };
   }
 
   async function status(store, viewer) {
@@ -255,6 +314,9 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
     fields.edited_fields = [...edited];
     base.updateDocument(id, fields);
     base.syncMeasurements(id);
+    // its events keep the document's person and visibility
+    base.followDocument(id);
+    kick();
     return { status: 200, body: fullDocument(store, id), changes };
   }
 
@@ -381,6 +443,10 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
     const p = url.pathname;
     const m = req.method;
     try {
+      // phones: CalDAV through FamilyLife to Radicale, with their own app passwords
+      if (dav && (p === '/dav' || p.startsWith('/dav/') || p.startsWith('/.well-known/cal'))) {
+        if (await dav(req, res, p)) return;
+      }
       // a change must come from this site's own page (or from a tool that sends no Origin)
       if (m !== 'GET' && m !== 'HEAD' && p.startsWith('/api/') && !sameOrigin(req)) return sendJson(res, 403, { error: 'cross-origin request refused' });
       const person = config.auth ? base.sessionPerson(readCookie(req, COOKIE), deps.now()) : null;
@@ -449,6 +515,92 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
         return base.removeConsole(cm[1]) ? sendJson(res, 200, { ok: true }) : sendJson(res, 404, { error: 'not found' });
       }
 
+      // Calendar (M1): what is coming, for the family or one person, as the viewer may see it
+      if (p === '/api/calendar' && m === 'GET') {
+        const from = isoDate(url.searchParams.get('from')) ?? isoDay(deps.now() - 14 * 86400_000);
+        const to = isoDate(url.searchParams.get('to')) ?? isoDay(deps.now() + 60 * 86400_000);
+        if (to < from || Date.parse(to) - Date.parse(from) > 400 * 86400_000) return sendJson(res, 400, { error: 'from..to: at most 400 days' });
+        const personId = url.searchParams.get('personId') || undefined;
+        const events = store.listEvents({ from, to, personId, limit: 1000 }).map((e) => ({ ...e, canEdit: mayEditEvent(viewer, e) }));
+        const proposed = store.upcomingDates({ from, to, limit: 200 }).filter((x) => x.proposed && (!personId || x.personId === personId));
+        return sendJson(res, 200, {
+          today: isoDay(deps.now()),
+          tz: config.tz,
+          from,
+          to,
+          events,
+          proposed,
+          phones: { enabled: !!dav, lastPass: calendar?.lastPass ?? null, error: calendar?.lastError ? 'the calendar server is not answering' : null },
+        });
+      }
+      if (p === '/api/events' && m === 'POST') {
+        const b = await jsonBody(req, res);
+        if (!b) return;
+        const r = eventInput(b, viewer);
+        if (r.error) return sendJson(res, 400, { error: r.error });
+        const e = base.addEvent({ ...r.fields, module: 'calendar', source: 'app', createdBy: viewer?.id ?? null });
+        kick();
+        return sendJson(res, 201, { ...e, canEdit: true });
+      }
+      const em = /^\/api\/events\/([0-9a-f-]{36})$/.exec(p);
+      if (em) {
+        const e = store.getEvent(em[1]);
+        if (!e) return sendJson(res, 404, { error: 'not found' });
+        if (m === 'GET') return sendJson(res, 200, { ...e, canEdit: mayEditEvent(viewer, e) });
+        if (!mayEditEvent(viewer, e)) return sendJson(res, 403, { error: 'only its owner or an adult can change this event' });
+        if (m === 'PATCH') {
+          const b = await jsonBody(req, res);
+          if (!b) return;
+          // an event from a document follows the document's person and visibility: those change on the document
+          if (e.source === 'document') {
+            delete b.personId;
+            delete b.visibility;
+          }
+          const r = eventInput(b, viewer, true);
+          if (r.error) return sendJson(res, 400, { error: r.error });
+          const next = base.updateEvent(e.id, r.fields);
+          kick();
+          return sendJson(res, 200, { ...next, canEdit: mayEditEvent(viewer, next) });
+        }
+        if (m === 'DELETE') {
+          base.deleteEvent(e.id);
+          kick();
+          return sendJson(res, 200, { ok: true });
+        }
+        return send(res, 405, 'method not allowed', { Allow: 'GET, PATCH, DELETE', 'Content-Type': 'text/plain' });
+      }
+
+      // A person's phone: user name and app password for the calendars (CalDAV through /dav)
+      const pm = /^\/api\/people\/([0-9a-f-]{36})\/phone$/.exec(p);
+      if (pm) {
+        const target = base.getPerson(pm[1]);
+        if (!target) return sendJson(res, 404, { error: 'not found' });
+        // your own phone, or anyone's for the admin
+        if (viewer && viewer.id !== target.id && !admin) return sendJson(res, 403, { error: 'only the person or an admin sets up a phone' });
+        const acct = base.davAccount(target.id);
+        const out = (a) => ({ enabled: !!dav, user: a?.secretHash ? a.user : null, created: a?.secretHash ? a.created : null, lastUsed: a?.secretHash ? a.lastUsed : null, path: '/dav/' });
+        if (m === 'GET') return sendJson(res, 200, out(acct));
+        if (m === 'POST') {
+          if (!dav) return sendJson(res, 409, { error: 'the calendar server is not set up (CALDAV_URL)' });
+          const user = acct?.user ?? davUserFor(target, new Set(base.listDavAccounts().map((x) => x.user)));
+          const password = newAppPassword();
+          base.setDavAccount(target.id, user, hashSecret(password));
+          // the new phone gets every event it may see
+          base.markAllEventsDirty();
+          kick();
+          // the password is shown once, here, and never stored in clear
+          return sendJson(res, 201, { ...out(base.davAccount(target.id)), password });
+        }
+        if (m === 'DELETE') {
+          if (acct) {
+            base.revokeDavAccount(target.id);
+            await calendar?.dropUser(acct.user);
+          }
+          return sendJson(res, 200, out(null));
+        }
+        return send(res, 405, 'method not allowed', { Allow: 'GET, POST, DELETE', 'Content-Type': 'text/plain' });
+      }
+
       // People
       if (p === '/api/people') {
         if (m === 'GET') return sendJson(res, 200, { people: store.listPeople() });
@@ -504,7 +656,14 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
         if (!mm[2] && m === 'DELETE') {
           if (!admin) return sendJson(res, 403, { error: 'only an admin removes people' });
           if (lastAdmin(id)) return sendJson(res, 409, { error: 'the family needs at least one admin' });
-          return sendJson(res, 200, { ok: base.removePerson(id) });
+          // their private events go with them, and their phone's calendars
+          for (const e of base.listEvents({ personId: id })) if (e.visibility === 'owner') base.deleteEvent(e.id);
+          const acct = base.davAccount(id);
+          if (acct) await calendar?.dropUser(acct.user);
+          const ok = base.removePerson(id);
+          base.markAllEventsDirty();
+          kick();
+          return sendJson(res, 200, { ok });
         }
         return send(res, 405, 'method not allowed', { 'Content-Type': 'text/plain' });
       }
@@ -630,6 +789,9 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
         }
         if (!sub && m === 'DELETE') {
           if (!canEdit(base, viewer, store.getDocument(id))) return sendJson(res, 403, { error: 'only the owner of this document can delete it' });
+          // the dates filed from it leave the calendar (and the phones) with it
+          for (const e of base.listEvents({ documentId: id })) if (e.source === 'document') base.deleteEvent(e.id);
+          kick();
           return sendJson(res, 200, { ok: await ingestor.remove(id) });
         }
         if (sub === 'confirm' && m === 'POST') {
@@ -640,7 +802,11 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
           const r = applyEdits(store, viewer, id, b);
           if (r.status !== 200) return sendJson(res, r.status, r.body);
           await noteEdits(viewer, id, r.changes);
+          const firstFiling = d.state === 'review';
           base.updateDocument(id, { state: 'filed', reviewed_at: new Date(deps.now()).toISOString() });
+          // the dates kept in the review become calendar events (a later confirm replaces them only when it sends dates)
+          if (firstFiling || Array.isArray(b.dates)) base.replaceDocumentEvents(id, datesToFile(id, b), viewer?.id ?? null);
+          kick();
           await noteFiled(viewer, id);
           search?.index(id).catch(() => {});
           // whoever only uploaded it stops seeing it once it is filed

@@ -14,6 +14,8 @@ import { Ingestor } from './ingest/pipeline.js';
 import { Search } from './search.js';
 import { createHandler, ROOT } from './app.js';
 import { Trace, Models, appVersion } from './trace.js';
+import { CalDav } from './calendar/caldav.js';
+import { CalendarSync } from './calendar/sync.js';
 
 /** The PIN of every person of the fictional family in mock mode (public on purpose: it is printed on the sign-in page). */
 export const DEMO_PIN = '1234';
@@ -50,7 +52,9 @@ export async function startServer(env = process.env, { log = console.log } = {})
   const trace = env.TRACE === '0' ? null : new Trace({ store, models: new Models({ qvac: config.qvac, deps, serveConfig: config.qvac.serveConfig }), version: appVersion(ROOT), log });
   const ingestor = new Ingestor({ store, config, deps, queue, trace, log });
   const search = new Search({ store, config, deps, trace, log });
-  const handler = createHandler({ config, store, ingestor, deps, search, trace });
+  // the calendar: in FamilyLife always, written to Radicale for the phones when CALDAV_URL is set
+  const calendar = new CalendarSync({ store, dav: config.caldavUrl ? new CalDav({ url: config.caldavUrl }) : null, config, log, now: () => deps.now() });
+  const handler = createHandler({ config, store, ingestor, deps, search, trace, calendar });
   const server = http.createServer(handler);
   server.requestTimeout = 10 * 60_000;
   await new Promise((resolve, reject) => {
@@ -59,6 +63,7 @@ export async function startServer(env = process.env, { log = console.log } = {})
   });
   const port = server.address().port;
   log(`familylife listening on http://${config.host}:${port}${config.mock ? ' (mock mode)' : ''} · data in ${config.dataDir}`);
+  if (env.CALENDAR_SYNC !== '0') calendar.start(config.calendarPollMs);
   return {
     port,
     config,
@@ -67,12 +72,17 @@ export async function startServer(env = process.env, { log = console.log } = {})
     ingestor,
     search,
     trace,
+    calendar,
     close: () =>
       new Promise((resolve) => {
+        calendar.stop();
         server.closeAllConnections?.();
         server.close(() => {
-          store.close();
-          resolve();
+          // a calendar pass still running finishes before the database closes
+          calendar.chain.then(() => {
+            store.close();
+            resolve();
+          });
         });
       }),
   };

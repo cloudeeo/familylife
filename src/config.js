@@ -66,5 +66,12 @@ export function loadConfig(env = process.env) {
     auth: env.AUTH !== '0',
     /** Mark the session cookie Secure (set it when the page is only reached over HTTPS, as through tailscale serve). */
     cookieSecure: env.COOKIE_SECURE === '1',
+    /** The family's time zone: dates and times on documents and in the calendar are its wall-clock times. */
+    tz: env.FAMILY_TZ || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    /** Radicale on loopback (M1), e.g. http://127.0.0.1:5232; unset: the calendar lives in FamilyLife only, with no phones. */
+    caldavUrl: env.CALDAV_URL || null,
+    /** The page's own address as phones reach it (for links from events to their documents); unset: no links. Kept out of the repository. */
+    publicUrl: env.PUBLIC_URL || null,
+    calendarPollMs: intEnv(env.CALENDAR_POLL_MS, 60_000, 5_000, 3_600_000),
   };
 }

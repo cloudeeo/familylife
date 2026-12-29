@@ -5,7 +5,8 @@
 # Logs: journalctl --user -u familylife-demo -f
 [Unit]
 Description=FamilyLife demo: a fictional family, for showing the app
-After=network.target
+After=network.target familylife-radicale-demo.service
+Wants=familylife-radicale-demo.service
 
 [Service]
 Type=simple
@@ -23,6 +24,11 @@ Environment=WRITER_MODEL=qwen35-4b
 Environment=EMBED_MODEL=embgemma
 Environment=EXPLAIN_MODEL=medpsy
 Environment=LANG_DEFAULT=it
+# the calendar: Radicale on loopback (familylife-radicale-demo.service); dates are the family's wall-clock times
+Environment=CALDAV_URL=http://127.0.0.1:5233
+Environment=FAMILY_TZ=Europe/Zurich
+# PUBLIC_URL (the page's tailnet address, for links from events to documents) goes in a drop-in, not here:
+#   systemctl --user edit familylife-demo.service  ->  [Service] Environment=PUBLIC_URL=https://<host>:<port>
 # install-omen01.sh replaces this with the absolute path of node (nvm is not on systemd's PATH)
 ExecStart=/usr/bin/env node src/server.js
 Restart=on-failure

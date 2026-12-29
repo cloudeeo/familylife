@@ -25,7 +25,8 @@ which becomes its **Health** module. The plan is in [SPEC.md](SPEC.md):
 
 ## Status
 
-**M0**, the core, works on its own; none of the later modules exist yet.
+**M0**, the core, and **M1**, the calendar with the phones, work. Agents
+(M2) and the other modules' own features do not exist yet.
 
 - **Documents, reading, review, Ask, voice and the record of decisions** come
   from HealthFile and work as they did there. The Health module's
@@ -36,7 +37,8 @@ which becomes its **Health** module. The plan is in [SPEC.md](SPEC.md):
   document to the other module.
 - **Dates.** The reader also lists the dates a document asks the family to
   act on or be present for: payments due, appointments, expiries, departures.
-  Review shows them. From M1 they become calendar events and tasks.
+  Review lists them with a tick each: the ones kept, corrected if needed,
+  become calendar events when the document is confirmed.
 - **People, roles and sign-in.** Each person has a role (admin, adult, child)
   and a PIN of 4 to 12 digits. After 5 wrong PINs in a row each further
   mistake locks the person out for longer: 1 minute, then 2, then 4, up to a
@@ -73,6 +75,31 @@ which becomes its **Health** module. The plan is in [SPEC.md](SPEC.md):
   in has no uploader and waits for an adult in "To check". The page is light
   by day and dark from 19:30 to 7:00, and keeps the screen on where the
   browser allows it. An unpaired browser sees only the pairing screen.
+
+- **Calendar.** One calendar for the family on the page (Calendar tab):
+  what is coming, by day, for everyone or one person; overdue deadlines with
+  a "done" button; events added by hand; dates from documents still waiting
+  for review, marked "to confirm". Each event has an owner and a visibility,
+  those of its document when it comes from one, and the same rule as the
+  documents decides who sees it.
+- **Phones.** Each person can link a phone (on their page, or the admin for
+  anyone): a user name and an app password, shown once, revocable. The
+  phone's own calendar app then shows, with reminders, the events that
+  person may see, in up to four calendars: Family, Adults, their own, and
+  one per child for an adult. iPhone and iPad get a configuration profile to
+  install; Android uses DAVx⁵. A change or an event added on a phone reaches
+  the page and the other phones within a minute (at once when the phone
+  writes through the server). A change someone may not make, like a child
+  deleting a family event, is undone at the next pass.
+
+  Under it is [Radicale](https://radicale.org) (CalDAV, GPL-3.0), on
+  loopback only. Radicale has no shared calendars, so FamilyLife writes each
+  event into every calendar of every person who may see it, and phones talk
+  to Radicale only through FamilyLife's `/dav`, which checks the app
+  password and keeps each phone to its own calendars. Times are the
+  family's wall-clock times (`FAMILY_TZ`); reminders go off the evening
+  before a whole-day event (and three days before a deadline) and an hour
+  before a timed one.
 
 Known limit: Ask's rule for "what should I do" questions is still
 HealthFile's. A question like "should I pay this bill?" gets the answer that
@@ -118,7 +145,7 @@ Requirements, as for HealthFile:
 - a `qvac serve` with a vision model, a text model and an embedding model.
 
 ```bash
-npm test                 # 85 tests, mock mode, no models needed
+npm test                 # 101 tests, mock mode, no models needed (the phone tests use Radicale when it is installed)
 npm run dev              # mock mode on http://127.0.0.1:8101: a fictional family, PIN 1234 for everyone
 node src/server.js       # real mode: qvac serve on 127.0.0.1:11434, key in ~/qvac-lab/api-key.txt
 ```
@@ -140,6 +167,10 @@ person's page.
 | `COOKIE_SECURE` | off | `1` when the page is reached only over HTTPS (tailscale serve) |
 | `DEMO` | off | `1` labels the copy as the fictional family's demo everywhere |
 | `READER_MODEL`, `WRITER_MODEL`, `EMBED_MODEL` | `qwen35-4b`, `qwen35-4b`, `embgemma` | `qvac serve` aliases |
+| `FAMILY_TZ` | the system's | the family's time zone, e.g. `Europe/Zurich` |
+| `CALDAV_URL` | unset | Radicale on loopback, e.g. `http://127.0.0.1:5232`; unset: no phones, the calendar stays on the page |
+| `PUBLIC_URL` | unset | the page's address as phones reach it, for links from events to their documents |
+| `CALENDAR_POLL_MS` | `60000` | how often the phones' changes are read |
 
 The scripts in [scripts/](scripts/) (corpus loading, import, measurements)
 sign in as one person with `FL_PERSON` and `FL_PIN` in the environment.
@@ -150,8 +181,11 @@ face shows on the sign-in page and the console.
 
 Services on the home server: [deploy/](deploy/) holds `familylife.service`
 (port 8101, HTTPS 8448 on the tailnet) and `familylife-demo.service` (port
-8102, HTTPS 8449). The demo runs; the family's own copy is not installed
-yet, and HealthFile still serves the family until its archive moves over (M3).
+8102, HTTPS 8449), each with its own Radicale (`familylife-radicale.service`
+on 5232, `familylife-radicale-demo.service` on 5233, loopback only; installed
+with `uv tool install radicale`, no sudo). The demo runs; the family's own
+copy is not installed yet, and HealthFile still serves the family until its
+archive moves over (M3).
 
 ## API
 
@@ -171,6 +205,12 @@ As HealthFile's ([docs/HEALTH.md](docs/HEALTH.md#api)), plus:
 | `POST /api/console` | `{ name }`, admin only, from the tablet: makes this browser a console (cookie `fl_console`) and ends the admin's session there |
 | `DELETE /api/console` | admin signed in on the console: unpairs it |
 | `GET /api/consoles`, `DELETE /api/consoles/<id>` | admin: list and unpair consoles (a lost tablet) |
+| `GET /api/calendar?from=&to=&personId=` | events the viewer may see (each with `canEdit`), dates still to confirm, whether phones are linked |
+| `POST /api/events` | `{ title, date, time?, endDate?, type, visibility, personId?, notes? }`; a child adds events for themselves only |
+| `GET`, `PATCH`, `DELETE /api/events/<id>` | an event; changed or deleted by its owner, or by an adult when it is shared, a child's or nobody's. An event from a document keeps the document's person and visibility |
+| `POST /api/documents/<id>/confirm` | also `dates: [{ what, date, time?, type }]`: the dates to file as events (default: all those read) |
+| `GET`, `POST`, `DELETE /api/people/<id>/phone` | your own phone, or anyone's as admin: its user name; `POST` makes a new app password and returns it once; `DELETE` unlinks |
+| `/dav/…`, `/.well-known/caldav` | CalDAV for the phones (HTTP Basic: user name and app password), passed to Radicale |
 
 Every other `/api/` route answers `401` without a session. A console with
 nobody signed in may call only its home, `GET /api/status`, a photo upload

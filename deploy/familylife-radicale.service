@@ -1,0 +1,20 @@
+# Radicale (CalDAV, GPL-3.0) for FamilyLife: the family's calendars. Loopback only: phones
+# reach it through FamilyLife's /dav, which checks their app passwords and
+# tells Radicale whose calendar each request is for (X-Remote-User).
+# Installed with: uv tool install radicale   (no system packages, no sudo)
+# Logs: journalctl --user -u familylife-radicale -f
+[Unit]
+Description=Radicale for FamilyLife: the family's calendars
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/radicale --server-hosts 127.0.0.1:5232 --auth-type http_x_remote_user --rights-type owner_only --web-type none --storage-filesystem-folder %h/.local/share/familylife/radicale --logging-level warning
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=default.target

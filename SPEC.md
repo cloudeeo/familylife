@@ -59,6 +59,11 @@ Same shape as HealthFile and qvac-dashboard: Node 22, no framework, `node:sqlite
 - Reminders: CalDAV alarms (the phone notifies, with no push service needed). An optional self-hosted **ntfy** for agent messages that are not calendar events, decided later.
 - Views: today and the week ahead per person and for the family; overdue deadlines; everything a given document generated.
 
+As built in M1 (December 2026):
+- Radicale has no shared calendars, so FamilyLife writes each event into every calendar of every person who may see it (Family, Adults, the person's own, one per child for an adult) and is the only one that decides who sees what. Phones never reach Radicale directly: they talk CalDAV to FamilyLife's `/dav` with a per-person app password, and FamilyLife passes the request on with the user's name (Radicale `http_x_remote_user`, `owner_only`).
+- Deadlines are whole-day events with two reminders, not a VTODO task list: every phone calendar shows events, while VTODO support varies (iOS Calendar ignores it). "Done" is kept on the page. A task list can come later if the family misses it.
+- A phone's change or new event comes back within a minute (at once when it writes through `/dav`); a change by someone who may not make it is written back as it was.
+
 ### 4.3 Later modules
 
 - **Health**: HealthFile as it is (timeline, values and charts, Ask with citations, voice), with its boundary unchanged: it reads, files, charts and explains documents, and sends every "what should I do" to the doctor (HealthFile SPEC section 9). Its pending M3 (explain with MedPsy, export for the doctor) moves here.
