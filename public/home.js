@@ -17,7 +17,7 @@ function greeting(hour) {
 }
 
 function longDate(iso) {
-  const s = new Intl.DateTimeFormat(ctx.getLang(), { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(`${iso}T12:00:00Z`));
+  const s = ctx.fmtDate(iso, { weekday: 'long' });
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 

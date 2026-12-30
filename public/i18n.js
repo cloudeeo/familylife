@@ -772,10 +772,29 @@ export function t(key, params = {}) {
   return interpolate(entry, params);
 }
 export const locale = () => LOCALES[current] ?? LOCALES.en;
-export function fmtDate(iso, options = { year: 'numeric', month: 'short', day: 'numeric' }) {
-  if (!iso) return '';
+// Dates are always shown as dd/mm/yyyy, whatever the language. `options` only
+// says which parts to show: { year } alone gives the year, { month } without
+// { day } gives mm/yyyy, { weekday } puts the day's name in front.
+const pad2 = (n) => String(n).padStart(2, '0');
+function toDate(iso) {
+  if (!iso) return null;
   const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T12:00:00` : iso);
-  return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleDateString(locale(), options);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+export function fmtDate(iso, options = {}) {
+  if (!iso) return '';
+  const d = toDate(iso);
+  if (!d) return String(iso);
+  const dd = pad2(d.getDate()), mm = pad2(d.getMonth() + 1), yyyy = d.getFullYear();
+  if (options.year && !options.month && !options.day) return String(yyyy);
+  if (options.month && !options.day) return `${mm}/${yyyy}`;
+  const date = `${dd}/${mm}/${yyyy}`;
+  return options.weekday ? `${d.toLocaleDateString(locale(), { weekday: 'long' })} ${date}` : date;
+}
+export function fmtDateTime(iso) {
+  const d = toDate(iso);
+  if (!d) return iso ? String(iso) : '';
+  return `${fmtDate(iso)} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 export function fmtNumber(n, options) {
   return new Intl.NumberFormat(locale(), options).format(n);

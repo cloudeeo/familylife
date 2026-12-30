@@ -15,7 +15,7 @@
 
 import { implausible } from './plausible.js';
 import { Recorder, Reader, micSupported } from './voice.js';
-import { t, setLang, getLang, detectLang, storedLang, onLangChange, fmtDate, fmtNumber, UI_LANGS } from './i18n.js';
+import { t, setLang, getLang, detectLang, storedLang, onLangChange, fmtDate, fmtDateTime, fmtNumber, UI_LANGS } from './i18n.js';
 import * as calendar from './calendar.js';
 import * as notes from './notes.js';
 import './space-i18n.js';
@@ -634,7 +634,6 @@ function whoDecided(x) {
 }
 
 function decisionRow(x) {
-  const fmtTime = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
   const step = t(`trace.step.${x.step}`, { page: x.page ?? '' });
   const change = x.before != null || x.after != null
     ? (x.before != null && x.after != null ? `${x.field ? `${x.field}: ` : ''}${shortValue(x.before)} → ${shortValue(x.after)}` : `${x.field ? `${x.field}: ` : ''}${shortValue(x.after ?? x.before)}`)
@@ -643,7 +642,7 @@ function decisionRow(x) {
   const attempts = x.detail?.attempts?.length > 1 ? x.detail.attempts.map((a) => `T=${a.temperature} ${a.finish ?? a.error ?? ''}`.trim()).join(' / ') : null;
   const stamp = [x.appVersion ? t('trace.versions', { v: x.appVersion }) : null, x.prompt ? `prompt ${x.prompt}` : null, x.input ? `input ${x.input}` : null, x.ms != null ? `${(x.ms / 1000).toFixed(1)} s` : null].filter(Boolean).join(' · ');
   return el('li', { class: `decision ${x.actor}` },
-    el('div', {}, el('strong', { text: step }), ' · ', whoDecided(x), el('span', { class: 'when', text: ` · ${fmtTime(x.at)}` })),
+    el('div', {}, el('strong', { text: step }), ' · ', whoDecided(x), el('span', { class: 'when', text: ` · ${fmtDateTime(x.at)}` })),
     change ? el('div', { class: 'change', text: change }) : null,
     detail && detail !== '—' ? el('div', { class: 'hint', text: detail }) : null,
     attempts ? el('div', { class: 'hint', text: attempts }) : null,

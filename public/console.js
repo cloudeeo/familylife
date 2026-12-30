@@ -192,7 +192,7 @@ function header() {
   return el('header', { class: 'head' },
     el('div', { class: 'clock', id: 'clock', text: clockText() }),
     el('div', { class: 'today' },
-      el('div', { class: 'day-name', id: 'day-name', text: new Date().toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' }) }),
+      el('div', { class: 'day-name', id: 'day-name', text: fmtDate(new Date().toISOString(), { weekday: 'long' }) }),
       el('div', { class: 'greet', text: p ? `${greeting()}, ${firstName(p.name)}` : fam ? `${greeting()} · ${t('console.family', { name: fam })}` : greeting() })),
     who);
 }

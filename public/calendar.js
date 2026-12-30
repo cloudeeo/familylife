@@ -13,10 +13,10 @@ const TYPES = ['appointment', 'due', 'expiry', 'travel', 'other'];
 const addDays = (iso, n) => new Date(Date.parse(`${iso}T12:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 
 function dayLabel(iso, today) {
-  const { t, getLang } = ctx;
+  const { t } = ctx;
   if (iso === today) return t('cal.today');
   if (iso === addDays(today, 1)) return t('cal.tomorrow');
-  const s = new Intl.DateTimeFormat(getLang(), { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(`${iso}T12:00:00Z`));
+  const s = ctx.fmtDate(iso, { weekday: 'long' });
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
