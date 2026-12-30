@@ -950,8 +950,8 @@ export class Store {
  * An admin manages people and settings; being admin does not open other adults' private documents.
  */
 export function visibilityScope(viewer) {
-  // a shared console with nobody signed in: only what the whole family may see
-  if (viewer.role === 'console') return { sql: "d.visibility = 'family'", args: [] };
+  // nobody signed in (a shared console, any browser): only what the whole family may see
+  if (viewer.role === 'console' || viewer.role === 'guest') return { sql: "d.visibility = 'family'", args: [] };
   const adult = viewer.role === 'admin' || viewer.role === 'adult';
   if (!adult) {
     return { sql: "(d.visibility = 'family' OR d.person_id = ? OR (d.uploaded_by = ? AND d.state <> 'filed'))", args: [viewer.id, viewer.id] };
@@ -967,7 +967,7 @@ export function visibilityScope(viewer) {
  * (those of its document when it comes from one). An event with no owner is the adults'.
  */
 export function eventScope(viewer, a = 'e') {
-  if (viewer.role === 'console') return { sql: `${a}.visibility = 'family'`, args: [] };
+  if (viewer.role === 'console' || viewer.role === 'guest') return { sql: `${a}.visibility = 'family'`, args: [] };
   const adult = viewer.role === 'admin' || viewer.role === 'adult';
   if (!adult) return { sql: `(${a}.visibility = 'family' OR ${a}.person_id = ?)`, args: [viewer.id] };
   return {

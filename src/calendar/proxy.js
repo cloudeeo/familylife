@@ -82,6 +82,7 @@ export function davProxy({ store, sync, radicaleUrl, now = () => Date.now(), log
     }
     if (path !== '/dav' && !path.startsWith('/dav/')) return false;
     if (!METHODS.has(req.method)) {
+      log(`dav: 403 ${req.method} ${path} (method not allowed)`);
       deny(res, 403, 'not allowed here');
       return true;
     }
@@ -92,6 +93,7 @@ export function davProxy({ store, sync, radicaleUrl, now = () => Date.now(), log
       return true;
     }
     if (a.status !== 200) {
+      if (req.headers.authorization) log(`dav: 401 ${req.method} ${path} (wrong user name or password)`);
       deny(res, 401, 'sign in with the user name and app password shown on the family page');
       return true;
     }
@@ -100,12 +102,14 @@ export function davProxy({ store, sync, radicaleUrl, now = () => Date.now(), log
     const parts = rel.split('/').filter(Boolean);
     // the root and the person's own home and calendars, nothing of anyone else's
     if (parts.length && decodeURIComponent(parts[0]) !== user) {
+      log(`dav: 403 ${req.method} ${path} for ${user} (not their calendar)`);
       deny(res, 403, 'not your calendar');
       return true;
     }
     // calendars are FamilyLife's to make and remove: a phone works inside them
     // (a phone may still set a calendar's colour or order: PROPPATCH on the calendar itself)
     if ((req.method === 'DELETE' && parts.length < 3) || (req.method === 'PROPPATCH' && parts.length < 2)) {
+      log(`dav: 403 ${req.method} ${path} for ${user} (calendars are managed on the page)`);
       deny(res, 403, 'calendars are managed on the family page');
       return true;
     }

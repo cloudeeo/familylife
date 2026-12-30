@@ -54,7 +54,7 @@ export async function startServer(env = process.env, { log = console.log } = {})
   const search = new Search({ store, config, deps, trace, log });
   // the calendar: in FamilyLife always, written to Radicale for the phones when CALDAV_URL is set
   const calendar = new CalendarSync({ store, dav: config.caldavUrl ? new CalDav({ url: config.caldavUrl }) : null, config, log, now: () => deps.now() });
-  const handler = createHandler({ config, store, ingestor, deps, search, trace, calendar });
+  const handler = createHandler({ config, store, ingestor, deps, search, trace, calendar, log });
   const server = http.createServer(handler);
   server.requestTimeout = 10 * 60_000;
   await new Promise((resolve, reject) => {

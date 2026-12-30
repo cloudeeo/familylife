@@ -1,6 +1,11 @@
-// FamilyLife page: hash routes, no framework. Without a session it shows the
-// sign-in (or the first setup) instead of the routes. Routes:
-//   #/                 the board, notes and lists, people and the family's documents
+// FamilyLife page: hash routes, no framework. Without a session it shows what the
+// whole family may see (the coming days, the board, the lists) and asks for a PIN
+// for anything else; before the first setup it shows the setup. Routes:
+//   #/                 the landing: a greeting, big buttons, today's events (and the faces, nobody signed in)
+//   #/board, #/lists   the board of post-its; the family's notes and lists
+//   #/archive          people and the family's documents
+//   #/me               one's own space: account, private notes and events, health, personal documents, questions
+//   #/signin           who are you? (a face and a PIN)
 //   #/add              upload (camera or file)
 //   #/review           documents waiting for review
 //   #/ask              questions answered from the documents, with sources
@@ -13,6 +18,8 @@ import { Recorder, Reader, micSupported } from './voice.js';
 import { t, setLang, getLang, detectLang, storedLang, onLangChange, fmtDate, fmtNumber, UI_LANGS } from './i18n.js';
 import * as calendar from './calendar.js';
 import * as notes from './notes.js';
+import './space-i18n.js';
+import * as home from './home.js';
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');
@@ -47,10 +54,16 @@ const svg = (tag, attrs = {}, ...children) => {
 async function api(path, opts = {}) {
   const res = await fetch(`api/${path}`, { headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) }, ...opts, body: opts.body && typeof opts.body !== 'string' && !(opts.body instanceof Blob) && !(opts.body instanceof ArrayBuffer) ? JSON.stringify(opts.body) : opts.body });
   const j = await res.json().catch(() => ({}));
-  if (res.status === 401 && path !== 'session') {
-    // the session ended (signed out elsewhere, or a new PIN): back to the sign-in
-    state.session = null;
-    showSignIn();
+  if (res.status === 401 && path !== 'session' && state.session?.person) {
+    // the session ended (signed out elsewhere, or a new PIN): back to the open home, or the console
+    api('session').then(async (s) => {
+      if (s.person) return;
+      state.session = s;
+      if (s.console) return location.replace('console');
+      state.docs = [];
+      await refresh();
+      render();
+    }).catch(() => {});
   }
   if (!res.ok) {
     const e = new Error(j.error || `HTTP ${res.status}`);
@@ -97,18 +110,21 @@ $('lang').addEventListener('change', (e) => setLang(e.target.value, { remember: 
 onLangChange(() => {
   $('lang').value = getLang();
   applyTheme(theme);
-  if (signedOut()) showSignIn();
-  else render();
+  render();
 });
 
 // Data ------------------------------------------------------------------------
 
 const signedOut = () => !!state.session?.auth && !state.session.person;
+/** Nobody signed in, the family already set up: the open home. */
+const isGuest = () => signedOut() && !state.session.setup;
+/** What the open home shows; every other page asks for a PIN first. */
+const GUEST_PAGES = ['home', 'calendar', 'board', 'lists'];
 
 async function refresh() {
-  if (signedOut()) return;
+  if (signedOut() && !isGuest()) return;
   try {
-    const [s, p, d] = await Promise.all([api('status'), api('people'), api('documents')]);
+    const [s, p, d] = await Promise.all([api('status'), api('people'), isGuest() ? { documents: [] } : api('documents')]);
     state.status = s;
     state.people = p.people;
     state.docs = d.documents;
@@ -176,17 +192,27 @@ function route() {
   if (h === '/review') return { name: 'review' };
   if (h === '/ask') return { name: 'ask' };
   if (h === '/calendar') return { name: 'calendar' };
+  if (h === '/me') return { name: 'me' };
+  if (h === '/board') return { name: 'board' };
+  if (h === '/lists') return { name: 'lists' };
+  if (h === '/archive') return { name: 'archive' };
+  if (h === '/signin') return { name: 'signin' };
   if ((m = /^\/doc\/([0-9a-f-]{36})$/.exec(h))) return { name: 'doc', id: m[1] };
   if ((m = /^\/person\/([0-9a-f-]{36})\/series\/([a-z0-9_]+)$/.exec(h))) return { name: 'series', id: m[1], analyte: m[2] };
   if ((m = /^\/person\/([0-9a-f-]{36})$/.exec(h))) return { name: 'person', id: m[1] };
   return { name: 'home' };
 }
 
-const PAGES = { home: renderHome, add: renderAdd, review: renderReview, ask: renderAsk, calendar: () => calendar.renderCalendar(), doc: renderDoc, person: renderPerson, series: renderSeries };
+const PAGES = { me: renderMe, board: renderBoard, lists: renderLists, archive: renderArchive, home: renderHome, add: renderAdd, review: renderReview, ask: renderAsk, calendar: () => calendar.renderCalendar(), doc: renderDoc, person: renderPerson, series: renderSeries };
 let renderSeq = 0;
 async function render() {
   const r = route();
-  for (const a of document.querySelectorAll('.tabs a')) a.toggleAttribute('aria-current', a.dataset.route === (r.name === 'doc' || r.name === 'person' || r.name === 'series' ? 'home' : r.name)) && a.setAttribute('aria-current', 'page');
+  if (r.name === 'signin' && !signedOut()) return location.replace('#/');
+  // the first setup, the sign-in page, or a page that needs a PIN
+  if ((signedOut() && !isGuest()) || r.name === 'signin' || (isGuest() && !GUEST_PAGES.includes(r.name))) return showSignIn(r.name === 'signin' ? null : location.hash);
+  document.body.classList.remove('signed-out');
+  document.body.classList.toggle('guest', isGuest());
+  for (const a of document.querySelectorAll('.tabs a')) a.toggleAttribute('aria-current', a.dataset.route === (['doc', 'person', 'series'].includes(r.name) ? 'archive' : ['board', 'lists'].includes(r.name) ? 'home' : r.name)) && a.setAttribute('aria-current', 'page');
   for (const a of document.querySelectorAll('.tabs a')) if (!a.hasAttribute('aria-current')) a.removeAttribute('aria-current');
   const seq = ++renderSeq;
   const nodes = await PAGES[r.name](r);
@@ -209,8 +235,33 @@ function docItem(d) {
 /** Adding people is the admin's, once sign-in is on (the server refuses the others anyway). */
 const canAddPeople = () => !state.session?.auth || state.session.person?.role === 'admin';
 
-async function renderHome() {
+/** What the family shares: private notes are in each person's own space. */
+async function sharedNotes() {
   const board = await notes.load();
+  return board ? { ...board, notes: board.notes.filter((n) => n.visibility !== 'owner') } : null;
+}
+
+async function renderHome() {
+  const toReview = state.docs.filter((d) => d.state === 'review' || d.state === 'failed').length;
+  return home.renderLanding({ guest: isGuest(), notes: await sharedNotes(), toReview });
+}
+
+/** A page of its own for the board, or for the notes and lists: a back link, the card, a slot for its form. */
+async function pageOf(section) {
+  const data = await sharedNotes();
+  if (!data) return el('p', { class: 'empty', text: t('common.unknown') });
+  const slot = el('div', { class: 'home-slot' });
+  return [el('p', { class: 'back' }, el('a', { href: '#/', text: `‹ ${t('nav.home')}` })), slot, section(data, slot)];
+}
+function renderBoard() {
+  return pageOf((d, slot) => notes.boardSection(d, slot));
+}
+function renderLists() {
+  return pageOf((d, slot) => notes.notesSection(d, slot, { title: t('land.lists') }));
+}
+
+/** People and the family's documents, under the welcome block (what the archive was). */
+async function renderArchive() {
   const counts = Object.fromEntries(state.people.map((p) => [p.id, state.docs.filter((d) => d.personId === p.id).length]));
   const people = el('section', { class: 'card' },
     el('h2', {}, t('people.title')),
@@ -224,22 +275,14 @@ async function renderHome() {
   // one row of chips: all documents, or one module's (only modules that have documents)
   const present = Object.keys(state.status?.modules || {}).filter((m) => state.docs.some((d) => d.module === m));
   if (state.module && !present.includes(state.module)) state.module = '';
-  const shown = state.docs.filter((d) => !state.module || d.module === state.module);
+  const shown = state.docs.filter((d) => d.visibility !== 'owner' && (!state.module || d.module === state.module));
   const chips = present.length > 1 ? el('div', { class: 'module-chips', role: 'group', 'aria-label': t('timeline.filter') },
     ['', ...present].map((m) => el('button', { type: 'button', class: `chip${state.module === m ? ' primary' : ''}`, 'aria-pressed': String(state.module === m), text: t(`module.${m || 'all'}`), onclick: () => ((state.module = m), render()) }))) : null;
   const docs = el('section', { class: 'card' },
     el('h2', {}, t('timeline.title'), el('span', { class: 'sub', text: t('people.docs', { n: shown.length }) })),
     chips,
     shown.length ? el('ul', { class: 'list' }, shown.slice(0, 60).map(docItem)) : el('p', { class: 'empty', text: t('timeline.empty') }));
-  // one form at a time (event, note, post-it) opens here, under the welcome block
-  const slot = el('div', { class: 'home-slot' });
-  const today = board?.today;
-  const quick = {
-    event: () => notes.openForm(slot, el('section', { class: 'card' }, el('h2', { text: t('home.newEvent') }), calendar.newEventForm(today ?? new Date().toISOString().slice(0, 10), () => slot.replaceChildren()))),
-    note: board ? () => notes.openForm(slot, notes.newNoteForm()) : null,
-    post: board ? () => notes.openForm(slot, notes.newPostForm()) : null,
-  };
-  return [hero(quick), slot, board ? notes.boardSection(board, slot) : null, board ? notes.notesSection(board, slot) : null, people, docs].filter(Boolean);
+  return [hero(), people, docs];
 }
 
 /** "Runs locally on QVAC: reads with qwen35-4b, searches with embgemma", with QVAC linked. */
@@ -250,7 +293,7 @@ function engineLine(models) {
 }
 
 // The welcome block: title, what it does in one sentence, the numbers, three steps
-function hero(quick = {}) {
+function hero() {
   const c = state.status?.counts ?? {};
   const filed = c.documents?.filed ?? 0;
   const toReview = state.docs.filter((d) => d.state === 'review' || d.state === 'failed').length;
@@ -264,9 +307,6 @@ function hero(quick = {}) {
       state.status?.models?.reader ? engineLine(state.status.models) : null,
       el('div', { class: 'hero-actions' },
         el('a', { class: 'btn', href: '#/add' }, iconCamera(), t('hero.cta')),
-        quick.event ? el('button', { type: 'button', class: 'btn ghost', onclick: quick.event, text: `+ ${t('home.newEvent')}` }) : null,
-        quick.note ? el('button', { type: 'button', class: 'btn ghost', onclick: quick.note, text: `+ ${t('home.newNote')}` }) : null,
-        quick.post ? el('button', { type: 'button', class: 'btn ghost', onclick: quick.post, text: `+ ${t('home.newPost')}` }) : null,
         toReview ? el('a', { class: 'btn ghost', href: '#/review', text: t('hero.review', { n: toReview }) }) : null),
       el('div', { class: 'stats' }, stat(filed, 'hero.stat.docs'), stat(c.people ?? state.people.length, 'hero.stat.people'), stat(c.measurements ?? 0, 'hero.stat.values'))),
     el('div', { class: 'hero-art', 'aria-hidden': 'true' }, illustration()),
@@ -848,15 +888,57 @@ async function renderPerson({ id }) {
     calendar.phonePanel(p));
   const values = el('section', { class: 'card' },
     el('h2', {}, t('values.title')),
-    analytes.length ? el('div', { class: 'analytes' }, analytes.map((a) => {
-      const L = a.latest;
-      return el('a', { class: 'analyte', href: `#/person/${id}/series/${a.analyte}` },
-        el('span', { class: 'n', text: labelOf(a.analyte) }),
-        el('span', { class: `v ${L?.flag || ''}` }, L?.value ?? '', ' ', el('small', { text: L?.unit || '' })),
-        el('span', { class: 'm' }, t('values.points', { n: a.points }), ' · ', t('values.latest'), ' ', fmtDate(L?.date)));
-    })) : el('p', { class: 'empty', text: t('values.empty') }));
+    analytes.length ? analyteGrid(id, analytes) : el('p', { class: 'empty', text: t('values.empty') }));
   const timeline = el('section', { class: 'card' }, el('h2', {}, t('timeline.title'), filter), docs.length ? list : el('p', { class: 'empty', text: t('timeline.empty') }));
   return [header, values, timeline];
+}
+
+/** One tile per value measured, with its latest reading; a tile opens its series. */
+function analyteGrid(id, analytes) {
+  return el('div', { class: 'analytes' }, analytes.map((a) => {
+    const L = a.latest;
+    return el('a', { class: 'analyte', href: `#/person/${id}/series/${a.analyte}` },
+      el('span', { class: 'n', text: labelOf(a.analyte) }),
+      el('span', { class: `v ${L?.flag || ''}` }, L?.value ?? '', ' ', el('small', { text: L?.unit || '' })),
+      el('span', { class: 'm' }, t('values.points', { n: a.points }), ' · ', t('values.latest'), ' ', fmtDate(L?.date)));
+  }));
+}
+
+// My space --------------------------------------------------------------------
+
+/** What is one's own: the account, private notes and events, health, personal documents, the questions asked. */
+async function renderMe() {
+  const s = state.session?.person;
+  const me = personOf(s.id) ?? s;
+  const [board, analytes, events] = await Promise.all([
+    notes.load(),
+    api(`people/${me.id}/analytes`).then((r) => r.analytes).catch(() => []),
+    calendar.privateEventsCard(me),
+  ]);
+  const slot = el('div', { class: 'home-slot' });
+  const header = el('section', { class: 'card' },
+    el('h2', {}, el('span', { class: 'av small', style: { background: colorOf(me) }, text: initials(me.name) }), t('nav.me'), el('span', { class: 'sub' }, me.name, me.role ? ' · ' + t(`role.${me.role}`) : '')),
+    el('p', { class: 'hint', text: t('me.lead') }),
+    el('h3', { text: t('me.account') }),
+    accessPanel(me),
+    calendar.phonePanel(me));
+  const privateNotes = board ? notes.notesSection(board, slot, {
+    notes: board.notes.filter((n) => n.visibility === 'owner' && (n.personId === me.id || (!n.personId && n.createdBy === me.id))),
+    title: t('me.private'), add: t('me.privateAdd'), empty: t('me.privateEmpty'), visibility: 'owner',
+  }) : null;
+  const mine = state.docs.filter((d) => d.personId === me.id);
+  const health = mine.filter((d) => d.module === 'health');
+  const personal = mine.filter((d) => d.module !== 'health' && d.visibility === 'owner');
+  const healthCard = el('section', { class: 'card' },
+    el('h2', {}, t('me.health'), el('span', { class: 'sub', text: t('people.docs', { n: health.length }) })),
+    analytes.length ? analyteGrid(me.id, analytes) : null,
+    health.length ? el('ul', { class: 'list' }, health.map(docItem)) : el('p', { class: 'empty', text: t('me.healthEmpty') }));
+  const docsCard = el('section', { class: 'card' },
+    el('h2', {}, t('me.docs'), el('span', { class: 'sub', text: t('people.docs', { n: personal.length }) })),
+    personal.length ? el('ul', { class: 'list' }, personal.map(docItem)) : el('p', { class: 'empty', text: t('me.docsEmpty') }));
+  const jarvis = askHistory();
+  jarvis.querySelector('summary').textContent = t('me.jarvis');
+  return [header, slot, privateNotes, events, healthCard, docsCard, jarvis].filter(Boolean);
 }
 
 /** Role (admin only) and PIN (the person, or the admin for anyone) of one person. */
@@ -966,7 +1048,7 @@ function chart(points, unit) {
 function paintMe() {
   let me = $('me');
   const p = state.session?.auth ? state.session.person : null;
-  if (!p) {
+  if (!p && !isGuest()) {
     me?.remove();
     return;
   }
@@ -974,33 +1056,45 @@ function paintMe() {
     me = el('span', { id: 'me', class: 'me' });
     $('theme').before(me);
   }
+  // nobody signed in: the way in; a person: their own space, and the way out
+  if (!p) return me.replaceChildren(el('a', { class: 'chip primary', href: '#/signin', onclick: () => (state.signinAs = null), text: t('guest.signin') }));
   me.replaceChildren(
-    el('a', { class: 'me-name', href: `#/person/${p.id}`, text: p.name }),
+    el('a', { class: 'me-name', href: '#/me', title: t('nav.me'), text: p.name }),
     el('button', { type: 'button', class: 'chip', text: t('auth.signout'), onclick: async () => {
       await api('session', { method: 'DELETE' }).catch(() => {});
       state.session = await api('session');
-      showSignIn();
+      if (state.session?.console) return location.replace('console');
+      state.docs = [];
+      await refresh();
+      if (location.hash && location.hash !== '#/') location.hash = '#/';
+      else render();
     } }));
 }
 
-/** No session: the page shows who can sign in (or the first setup) and nothing of the archive. */
-function showSignIn() {
+/**
+ * Who are you? The faces and a PIN (or the first setup). `next` is the page that asked for the PIN,
+ * opened once signed in; null: the home.
+ */
+function showSignIn(next = null) {
   // the kitchen console: with nobody signed in, its own page is the way in
   if (state.session?.console) return location.replace('console');
   document.body.classList.add('signed-out');
+  document.body.classList.remove('guest');
   $('me')?.remove();
   const s = state.session || {};
   const people = s.people || [];
   const pin = el('input', { type: 'password', inputmode: 'numeric', autocomplete: 'current-password', maxlength: 12, required: true, 'aria-label': t('auth.pin'), placeholder: t('auth.pin') });
   const msg = el('p', { class: 'hint', role: 'status' });
-  let chosen = people.length === 1 ? people[0].id : null;
+  let chosen = people.some((p) => p.id === state.signinAs) ? state.signinAs : people.length === 1 ? people[0].id : null;
+  state.signinAs = null;
   const done = async () => {
     state.session = await api('session');
     document.body.classList.remove('signed-out');
     await refresh();
     paintChrome();
-    location.hash = '#/';
-    await render();
+    const to = next && next !== '#/signin' ? next : '#/';
+    if (location.hash !== to) location.hash = to;
+    else await render();
   };
   const picker = el('div', { class: 'people' }, people.map((p) => el('button', { type: 'button', class: `person${chosen === p.id ? ' chosen' : ''}`, 'aria-pressed': String(chosen === p.id), onclick: (e) => {
     chosen = p.id;
@@ -1024,8 +1118,11 @@ function showSignIn() {
   view.replaceChildren(el('section', { class: 'card signin-card' },
     el('h2', { text: s.setup ? t('auth.setup.title') : t('auth.title') }),
     s.setup ? el('p', { class: 'hint', text: t('auth.setup.lead') }) : null,
+    next && !s.setup ? el('p', { class: 'hint', text: t('guest.need') }) : null,
     s.demoPin ? el('p', { class: 'hint', text: t('auth.demo', { pin: s.demoPin }) }) : null,
-    form));
+    form,
+    s.setup ? null : el('p', {}, el('a', { href: '#/', onclick: () => location.hash === '#/' && render(), text: t('guest.continue') }))));
+  if (chosen) setTimeout(() => pin.focus(), 0);
 }
 
 // Boot ------------------------------------------------------------------------
@@ -1042,9 +1139,8 @@ function showSignIn() {
   $('lang').value = getLang();
   applyTheme(theme);
   paintChrome();
-  window.addEventListener('hashchange', () => (signedOut() ? showSignIn() : render()));
-  if (signedOut()) showSignIn();
-  else await render();
+  window.addEventListener('hashchange', () => render());
+  await render();
   setInterval(async () => {
     if (signedOut()) return;
     const before = JSON.stringify(state.docs.map((d) => [d.id, d.state]));
@@ -1067,3 +1163,4 @@ void UI_LANGS;
 // the calendar module uses the page's own helpers (module bodies run before the async start above awaits)
 calendar.setup({ el, api, t, toast, fmtDate, state, personOf, colorOf, initials, render, getLang });
 notes.setup({ el, api, t, toast, fmtDate, state, personOf, colorOf, initials, render });
+home.setup({ el, svg, api, t, fmtDate, state, personOf, colorOf, initials, getLang });

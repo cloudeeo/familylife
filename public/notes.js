@@ -32,7 +32,8 @@ export function boardSection(data, slot) {
   const posts = data.board;
   return el('section', { class: 'card board' },
     el('h2', {}, t('board.title'), el('span', { class: 'sub', text: t('board.sub') }),
-      el('button', { type: 'button', class: 'chip primary', text: `+ ${t('board.add')}`, onclick: () => openForm(slot, postForm(null)) })),
+      // nobody signed in: the board is read, not written
+      me() ? el('button', { type: 'button', class: 'chip primary', text: `+ ${t('board.add')}`, onclick: () => openForm(slot, postForm(null)) }) : null),
     posts.length ? el('div', { class: 'postits' }, posts.map(postIt)) : el('p', { class: 'empty', text: t('board.empty') }));
 }
 
@@ -99,12 +100,17 @@ function postForm(n) {
 
 // Notes and lists ------------------------------------------------------------------------
 
-export function notesSection(data, slot) {
+/**
+ * A card of notes and lists. The home page shows the shared ones; a person's own space passes
+ * its private ones with { title, add, empty, visibility: 'owner' }.
+ */
+export function notesSection(data, slot, o = {}) {
   const { el, t } = ctx;
+  const list = o.notes ?? data.notes;
   return el('section', { class: 'card notes' },
-    el('h2', {}, t('notes.title'),
-      el('button', { type: 'button', class: 'chip primary', text: `+ ${t('notes.add')}`, onclick: () => openForm(slot, noteForm(null)) })),
-    data.notes.length ? el('div', { class: 'note-grid' }, data.notes.map(noteCard)) : el('p', { class: 'empty', text: t('notes.empty') }));
+    el('h2', {}, o.title ?? t('notes.title'),
+      me() ? el('button', { type: 'button', class: 'chip primary', text: `+ ${o.add ?? t('notes.add')}`, onclick: () => openForm(slot, noteForm(null, o.visibility)) }) : null),
+    list.length ? el('div', { class: 'note-grid' }, list.map(noteCard)) : el('p', { class: 'empty', text: o.empty ?? t('notes.empty') }));
 }
 
 function noteCard(n) {
@@ -141,12 +147,12 @@ function noteCard(n) {
   return node;
 }
 
-function noteForm(n) {
+function noteForm(n, visibility = 'family') {
   const { el, t, api, toast } = ctx;
   const title = el('input', { type: 'text', maxlength: 120, value: n?.title ?? '', placeholder: t('notes.titleHint') });
   const body = el('textarea', { rows: 3, maxlength: 5000 }, n?.body ?? '');
   const items = n ? null : el('textarea', { rows: 4, placeholder: t('notes.itemsHint') });
-  const vis = el('select', {}, ['family', 'adults', 'owner'].filter((v) => !isChild() || v !== 'adults').map((v) => el('option', { value: v, text: v === 'owner' ? t('notes.onlyMe') : t(`vis.${v}`), selected: v === (n?.visibility ?? 'family') })));
+  const vis = el('select', {}, ['family', 'adults', 'owner'].filter((v) => !isChild() || v !== 'adults').map((v) => el('option', { value: v, text: v === 'owner' ? t('notes.onlyMe') : t(`vis.${v}`), selected: v === (n?.visibility ?? visibility) })));
   const field = (key, input) => el('label', { class: 'field' }, el('span', { text: t(`notes.f.${key}`) }), input);
   const form = el('form', { class: 'note-form card', onsubmit: async (e) => {
     e.preventDefault();
@@ -170,7 +176,7 @@ function noteForm(n) {
   return form;
 }
 
-export const newNoteForm = () => noteForm(null);
+export const newNoteForm = (visibility) => noteForm(null, visibility);
 export const newPostForm = () => postForm(null);
 
 /** Show one form at a time in the home page's slot, scrolled into view. */

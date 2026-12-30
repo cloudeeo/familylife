@@ -38,12 +38,12 @@ export async function renderCalendar() {
     state.people.map((p) => el('button', { type: 'button', class: `chip${filter === p.id ? ' on' : ''}`, onclick: () => ((filter = p.id), ctx.render()) },
       el('span', { class: 'dot', style: { background: ctx.colorOf(p) } }), p.name.split(' ')[0])));
   const formSlot = el('div');
-  const addBtn = el('button', { type: 'button', class: 'chip primary', text: `+ ${t('cal.add')}`, onclick: () => formSlot.replaceChildren(eventForm(null, data, () => formSlot.replaceChildren())) });
+  const addBtn = me && el('button', { type: 'button', class: 'chip primary', text: `+ ${t('cal.add')}`, onclick: () => formSlot.replaceChildren(eventForm(null, data, () => formSlot.replaceChildren())) });
   const phones = data.phones.error ? t('cal.phonesError') : data.phones.enabled ? t('cal.phonesOn') : t('cal.phonesOff');
   const head = el('section', { class: 'card' },
     el('h2', {}, t('cal.title'), addBtn),
     chips,
-    el('p', { class: 'hint' }, phones, data.phones.enabled && me ? [' ', el('a', { href: `#/person/${me.id}`, text: t('cal.linkPhone') })] : null),
+    el('p', { class: 'hint' }, phones, data.phones.enabled && me ? [' ', el('a', { href: '#/me', text: t('cal.linkPhone') })] : null),
     formSlot);
 
   const today = data.today;
@@ -100,7 +100,6 @@ function eventRow(e, data) {
 }
 
 /** The form for a new event, outside the calendar page (the home page). */
-export const newEventForm = (today, done) => eventForm(null, { today }, done);
 
 /** Add (e = null) or change an event. */
 function eventForm(e, data, done) {
@@ -206,7 +205,7 @@ export function phonePanel(p) {
         toast(e.message);
       }
     } }) : null;
-    body.replaceChildren(status, secret ? credentials(info, secret, p) : null, el('div', { class: 'row-actions' }, link, unlink));
+    body.replaceChildren(...[status, secret ? credentials(info, secret, p) : null, el('div', { class: 'row-actions' }, link, unlink)].filter(Boolean));
   };
   api(`people/${p.id}/phone`).then((info) => paint(info)).catch(() => box.remove());
   return box;
@@ -256,4 +255,24 @@ function mobileconfig(user, password, name) {
 <key>PayloadVersion</key><integer>1</integer>
 </dict></plist>
 `;
+}
+
+
+/** This person's private events still to come (visible only to them, and to the parents of a child). */
+export async function privateEventsCard(person) {
+  const { el, api, t } = ctx;
+  let data;
+  try {
+    data = await api(`calendar?personId=${person.id}`);
+  } catch {
+    return null;
+  }
+  const mine = data.events.filter((e) => e.visibility === 'owner' && (e.endDate || e.date) >= data.today)
+    .sort((a, b) => (a.date + (a.time ?? '')).localeCompare(b.date + (b.time ?? '')));
+  return el('section', { class: 'card' },
+    el('h2', {}, t('me.events'), el('a', { class: 'chip', href: '#/calendar', text: t('upcoming.all') })),
+    mine.length ? el('ul', { class: 'cal-list' }, mine.map((e) => el('li', { class: `cal-row type-${e.type || 'other'}` },
+      el('span', { class: 'when', text: ctx.fmtDate(e.date, { day: 'numeric', month: 'short' }) + (e.time ? ` ${e.time}` : '') }),
+      el('span', { class: 'what' }, el('span', { class: 't', text: e.title }), e.notes ? el('span', { class: 'notes', text: e.notes }) : null),
+      el('span')))) : el('p', { class: 'empty', text: t('me.eventsEmpty') }));
 }

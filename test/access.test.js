@@ -258,10 +258,11 @@ test('cross-site requests are refused; a new PIN ends the other sessions', async
   assert.equal((await other('/api/status')).status, 200);
   assert.equal((await bruno(`/api/people/${people.bruno}/pin`, { method: 'PUT', body: { pin: '9753', currentPin: '0000' } })).status, 403, 'current PIN required');
   assert.equal((await bruno(`/api/people/${people.bruno}/pin`, { method: 'PUT', body: { pin: '9753', currentPin: '1357' } })).status, 200);
-  assert.equal((await other('/api/status')).status, 401, 'the other device is signed out');
+  assert.equal((await other('/api/documents')).status, 401, 'the other device is signed out');
+  assert.equal((await other('/api/status')).body.viewer.role, 'guest', 'and sees the open home');
   assert.equal((await bruno('/api/status')).status, 200, 'this device stays signed in');
   assert.equal((await bruno('/api/session', { method: 'DELETE' })).status, 200);
-  assert.equal((await bruno('/api/status')).status, 401);
+  assert.equal((await bruno('/api/documents')).status, 401);
 });
 
 test('the mock demo seeds its family with roles and the printed PIN', async () => {

@@ -146,6 +146,47 @@ test('the kitchen console: reads the board and the family’s lists, ticks them,
   assert.equal((await ipad(`/api/notes/${shopping.id}`, { method: 'PATCH', body: { title: 'x' } })).status, 401);
 });
 
+test('any browser with nobody signed in: reads what the family may see, ticks the lists, writes nothing else', async () => {
+  const web = client(); // a phone of the tailnet, no session, not a console
+  const status = (await web('/api/status')).body;
+  assert.equal(status.viewer.role, 'guest');
+  const people = (await web('/api/people')).body.people;
+  assert.equal(people.length, 3);
+  assert.deepEqual(Object.keys(people.find((x) => x.id === ids.carla)).sort(), ['color', 'id', 'name', 'role'], 'names and colours, not birthdays');
+  const notes = (await web('/api/notes')).body;
+  assert.deepEqual(notes.notes.map((n) => n.title), ['Spesa di sabato'], 'only the family’s lists');
+  assert.ok(notes.board.some((n) => n.id === post.id), 'the board');
+  assert.ok(notes.notes.every((n) => !n.canEdit) && notes.board.every((n) => !n.canEdit));
+  const fam = (await anna('/api/events', { method: 'POST', body: { title: 'Cena dai nonni', date: '2030-01-05', visibility: 'family' } })).body;
+  const adults = (await anna('/api/events', { method: 'POST', body: { title: 'Regalo per Carla', date: '2030-01-05', visibility: 'adults' } })).body;
+  const cal = (await web('/api/calendar?from=2030-01-01&to=2030-01-31')).body;
+  assert.deepEqual(cal.events.map((e) => e.title), ['Cena dai nonni'], 'the family’s events only');
+  assert.equal(cal.events[0].canEdit, false);
+  const item = notes.notes[0].items[0].id;
+  let r = await web(`/api/notes/${shopping.id}/items/${item}`, { method: 'PATCH', body: { done: false } });
+  assert.equal(r.status, 200, 'ticks a list');
+  assert.equal(r.body.items[0].doneBy, null, 'as nobody');
+  assert.equal((await web(`/api/notes/${shopping.id}/items`, { method: 'POST', body: { text: 'uova' } })).status, 201);
+  assert.equal((await web(`/api/notes/${gifts.id}/items`, { method: 'POST', body: { text: 'x' } })).status, 404, 'not the adults’ list');
+  for (const [path, opts] of [
+    ['/api/documents', {}],
+    ['/api/asks', {}],
+    ['/api/console/home', {}],
+    [`/api/people/${ids.carla}/analytes`, {}],
+    ['/api/notes', { method: 'POST', body: { kind: 'post', body: 'anonimo' } }],
+    ['/api/notes', { method: 'POST', body: { title: 'x' } }],
+    [`/api/notes/${shopping.id}`, { method: 'PATCH', body: { title: 'x' } }],
+    [`/api/notes/${post.id}`, { method: 'DELETE' }],
+    ['/api/events', { method: 'POST', body: { title: 'x', date: '2030-01-06' } }],
+    [`/api/events/${fam.id}`, { method: 'DELETE' }],
+    ['/api/ask', { method: 'POST', body: { question: 'x' } }],
+    ['/api/voice/speak', { method: 'POST', body: { text: 'x' } }],
+    ['/api/console', { method: 'POST', body: { name: 'x' } }],
+  ]) assert.equal((await web(path, opts)).status, 401, `${opts.method ?? 'GET'} ${path}`);
+  await anna(`/api/events/${fam.id}`, { method: 'DELETE' });
+  await anna(`/api/events/${adults.id}`, { method: 'DELETE' });
+});
+
 test('a person removed takes their own notes; the family’s stay', async () => {
   assert.equal((await anna(`/api/people/${ids.carla}`, { method: 'DELETE' })).status, 200);
   const titles = (await anna('/api/notes')).body.notes.map((n) => n.title).sort();

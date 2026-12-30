@@ -39,6 +39,17 @@ which becomes its **Health** module. The plan is in [SPEC.md](SPEC.md):
   act on or be present for: payments due, appointments, expiries, departures.
   Review lists them with a tick each: the ones kept, corrected if needed,
   become calendar events when the document is confirmed.
+- **Open home, sign-in for the rest.** Any browser of the tailnet, with nobody
+  signed in, sees what the whole family may see: the coming days, the
+  calendar, the board and the family's lists, which it can tick. Anything else
+  (writing an event, a note or a post-it, adding a document, asking Jarvis)
+  asks "who are you?": a face and a PIN. Before the first setup nobody reads
+  anything. The tailnet is the boundary: the app is not published beyond it.
+- **My space.** Each person's own page (`#/me`, their name in the header):
+  their account (PIN, phone link), private notes and lists, private events,
+  their health documents and values, their personal documents (visibility
+  `owner`) and the questions they asked Jarvis. The other pages show only what
+  is shared. People and the family's documents are under Documents.
 - **People, roles and sign-in.** Each person has a role (admin, adult, child)
   and a PIN of 4 to 12 digits. After 5 wrong PINs in a row each further
   mistake locks the person out for longer: 1 minute, then 2, then 4, up to a
@@ -82,8 +93,13 @@ which becomes its **Health** module. The plan is in [SPEC.md](SPEC.md):
   for review, marked "to confirm". Each event has an owner and a visibility,
   those of its document when it comes from one, and the same rule as the
   documents decides who sees it.
-- **Board, notes and lists.** The home page opens a new event, a note or
-  list, or a post-it in one tap. Post-its go on the family's board: everyone
+- **Landing page.** A greeting and the date, then a few big buttons:
+  calendar, board and lists, each with one line of what is in it ("2 things
+  today", "Shopping: 4 to do"); signed in, also documents, Ask Jarvis and My
+  space. Today's events follow, when there are any. With nobody signed in, the
+  family's faces come first: a tap and a PIN to come in.
+- **Board, notes and lists.** Each has its own page, opened from the landing
+  page. Post-its go on the family's board: everyone
   reads them, on the kitchen console too, and they can stay up until a date.
   Notes and lists (a shopping list) have the same visibility rule as events;
   whoever sees a list may tick it, add to it and clear what is done, while
@@ -153,7 +169,7 @@ Requirements, as for HealthFile:
 - a `qvac serve` with a vision model, a text model and an embedding model.
 
 ```bash
-npm test                 # 107 tests, mock mode, no models needed (the phone tests use Radicale when it is installed)
+npm test                 # 108 tests, mock mode, no models needed (the phone tests use Radicale when it is installed)
 npm run dev              # mock mode on http://127.0.0.1:8101: a fictional family, PIN 1234 for everyone
 node src/server.js       # real mode: qvac serve on 127.0.0.1:11434, key in ~/qvac-lab/api-key.txt
 ```
@@ -191,9 +207,9 @@ Services on the home server: [deploy/](deploy/) holds `familylife.service`
 (port 8101, HTTPS 8448 on the tailnet) and `familylife-demo.service` (port
 8102, HTTPS 8449), each with its own Radicale (`familylife-radicale.service`
 on 5232, `familylife-radicale-demo.service` on 5233, loopback only; installed
-with `uv tool install radicale`, no sudo). The demo runs; the family's own
-copy is not installed yet, and HealthFile still serves the family until its
-archive moves over (M3).
+with `uv tool install radicale`, no sudo). Both run. The family's copy started
+from a copy of HealthFile's archive; HealthFile keeps running until it is
+retired (M3).
 
 ## API
 
@@ -224,7 +240,10 @@ As HealthFile's ([docs/HEALTH.md](docs/HEALTH.md#api)), plus:
 | `GET`, `POST`, `DELETE /api/people/<id>/phone` | your own phone, or anyone's as admin: its user name; `POST` makes a new app password and returns it once; `DELETE` unlinks |
 | `/dav/…`, `/.well-known/caldav` | CalDAV for the phones (HTTP Basic: user name and app password), passed to Radicale |
 
-Every other `/api/` route answers `401` without a session. A console with
+Without a session, any browser may call `GET /api/status`, `GET /api/people`
+(names and colours only), `GET /api/calendar` and `GET /api/notes`, all
+limited to what the whole family may see, and the lines of the family's lists;
+every other `/api/` route answers `401`. A console with
 nobody signed in may call only its home, `GET /api/status`, a photo upload
 (`POST /api/documents`), `POST /api/ask`, the two voice routes, `GET
 /api/notes` and the lines of the family's lists; everything else answers

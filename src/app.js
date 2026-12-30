@@ -111,17 +111,34 @@ const CONSOLE_ALLOWED = [
   ['PATCH', /^\/api\/notes\/[0-9a-f-]{36}\/items\/[0-9a-f]{8}$/],
   ['DELETE', /^\/api\/notes\/[0-9a-f-]{36}\/items\/[0-9a-f]{8}$/],
 ];
+/**
+ * What any browser of the tailnet may call with nobody signed in: read what the whole family
+ * may see (people, calendar, board, lists) and tick the lists. Writing anything else needs a person.
+ */
+const GUEST_ALLOWED = [
+  ['GET', /^\/api\/status$/],
+  ['GET', /^\/api\/people$/],
+  ['GET', /^\/api\/calendar$/],
+  ['GET', /^\/api\/notes$/],
+  ['POST', /^\/api\/notes\/[0-9a-f-]{36}\/(items|clear)$/],
+  ['PATCH', /^\/api\/notes\/[0-9a-f-]{36}\/items\/[0-9a-f]{8}$/],
+  ['DELETE', /^\/api\/notes\/[0-9a-f-]{36}\/items\/[0-9a-f]{8}$/],
+];
+/** Nobody signed in, on a device that is not a paired console. */
+const GUEST = Object.freeze({ id: 'guest', name: null, role: 'guest' });
+/** A screen nobody is signed in on: a paired console or any browser. */
+const isShared = (v) => v?.role === 'console' || v?.role === 'guest';
 const NOTE_COLORS = ['yellow', 'pink', 'blue', 'green', 'orange'];
 const isoDate = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) ? v : null);
 
 /**
  * @param {object} o  { config, store, ingestor, deps, search, trace }
  */
-export function createHandler({ config, store: base, ingestor, deps, search, trace = null, calendar = null }) {
+export function createHandler({ config, store: base, ingestor, deps, search, trace = null, calendar = null, log = console.log }) {
   /** A day in the family's time zone, as YYYY-MM-DD. */
   const isoDay = (ms) => utcToZoned(ms, config.tz).date;
   const kick = () => calendar?.kick();
-  const dav = calendar && config.caldavUrl ? davProxy({ store: base, sync: calendar, radicaleUrl: config.caldavUrl, now: () => deps.now(), log: () => {} }) : null;
+  const dav = calendar && config.caldavUrl ? davProxy({ store: base, sync: calendar, radicaleUrl: config.caldavUrl, now: () => deps.now(), log }) : null;
   const ownerRole = (e) => (e.personId ? base.getPerson(e.personId)?.role : null);
   const mayEditEvent = (viewer, e) => canEditEvent(viewer, { ...e, ownerRole: ownerRole(e) });
   /**
@@ -130,7 +147,7 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
    */
   const mayEditNote = (viewer, n) => {
     if (!viewer) return true;
-    if (viewer.role === 'console') return false;
+    if (isShared(viewer)) return false;
     if (n.createdBy === viewer.id) return true;
     if (n.kind === 'post') return isAdult(viewer);
     return canEditEvent(viewer, { ...n, ownerRole: ownerRole(n) });
@@ -497,7 +514,7 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
     const m = req.method;
     try {
       // phones: CalDAV through FamilyLife to Radicale, with their own app passwords
-      if (dav && (p === '/dav' || p.startsWith('/dav/') || p.startsWith('/.well-known/cal'))) {
+      if (dav && (p === '/dav' || p.startsWith('/dav/') || p.startsWith('/.well-known/cal') || p.startsWith('/.well-known/card'))) {
         if (await dav(req, res, p)) return;
       }
       // a change must come from this site's own page (or from a tool that sends no Origin)
@@ -506,10 +523,13 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
       // a shared console (the kitchen iPad) with nobody signed in sees what the whole family may see
       const device = config.auth ? base.consoleByToken(readCookie(req, CONSOLE_COOKIE)) : null;
       if (p === '/api/session' || p === '/api/setup') return await sessionRoutes(req, res, p, m, person, device);
-      const viewer = person ?? (device ? { id: `console:${device.id}`, name: device.name, role: 'console' } : null);
+      // nobody signed in: a paired console, or any other browser of the tailnet (it reads what the family may see)
+      const viewer = person ?? (device ? { id: `console:${device.id}`, name: device.name, role: 'console' } : config.auth && !needsSetup() ? GUEST : null);
+      // before the first setup nobody reads anything
       if (config.auth && !viewer && p.startsWith('/api/')) return sendJson(res, 401, { error: 'sign in first' });
       // what a console may do without a PIN: its home, a photo to be read, a question, voice
       if (viewer?.role === 'console' && p.startsWith('/api/') && !CONSOLE_ALLOWED.some(([mm, re]) => mm === m && re.test(p))) return sendJson(res, 401, { error: 'sign in first' });
+      if (viewer?.role === 'guest' && p.startsWith('/api/') && !GUEST_ALLOWED.some(([mm, re]) => mm === m && re.test(p))) return sendJson(res, 401, { error: 'sign in first' });
       // what this person may see; sign-in off: everything
       const store = base.as(viewer);
       const admin = !viewer || viewer.role === 'admin';
@@ -652,7 +672,7 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
         const n = store.getNote(nm[1]);
         if (!n) return sendJson(res, 404, { error: 'not found' });
         const [, id, sub, itemId] = nm;
-        const by = viewer && viewer.role !== 'console' ? viewer.id : null;
+        const by = viewer && !isShared(viewer) ? viewer.id : null;
         if (!sub) {
           if (m === 'GET') return sendJson(res, 200, noteOut(viewer, n));
           if (!mayEditNote(viewer, n)) return sendJson(res, 403, { error: 'only whoever wrote it or an adult can change this' });
@@ -727,7 +747,8 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
 
       // People
       if (p === '/api/people') {
-        if (m === 'GET') return sendJson(res, 200, { people: store.listPeople() });
+        // nobody signed in: names and colours only
+        if (m === 'GET') return sendJson(res, 200, { people: viewer?.role === 'guest' ? store.listPeople().map((x) => ({ id: x.id, name: x.name, role: x.role, color: x.color })) : store.listPeople() });
         if (m === 'POST') {
           if (!admin) return sendJson(res, 403, { error: 'only an admin adds people' });
           const b = await jsonBody(req, res);

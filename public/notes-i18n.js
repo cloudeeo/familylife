@@ -1,13 +1,10 @@
-// Strings for the board, the notes and lists, and the home page's quick actions,
+// Strings for the board and the notes and lists,
 // merged into the page's dictionaries (the archive and the console both use them).
 
 import { dictionaries } from './i18n.js';
 
 const STRINGS = {
   it: {
-    'home.newEvent': 'Nuovo evento',
-    'home.newNote': 'Nota o lista',
-    'home.newPost': 'Post-it',
     'board.title': 'Bacheca',
     'board.sub': 'la legge tutta la famiglia',
     'board.add': 'Nuovo post-it',
@@ -58,9 +55,6 @@ const STRINGS = {
     'console.lists.empty': 'Nessuna lista. Si crea dall’archivio.',
   },
   fr: {
-    'home.newEvent': 'Nouvel événement',
-    'home.newNote': 'Note ou liste',
-    'home.newPost': 'Post-it',
     'board.title': 'Tableau',
     'board.sub': 'toute la famille le lit',
     'board.add': 'Nouveau post-it',
@@ -111,9 +105,6 @@ const STRINGS = {
     'console.lists.empty': 'Aucune liste. On la crée depuis les archives.',
   },
   en: {
-    'home.newEvent': 'New event',
-    'home.newNote': 'Note or list',
-    'home.newPost': 'Post-it',
     'board.title': 'Board',
     'board.sub': 'the whole family reads it',
     'board.add': 'New post-it',
