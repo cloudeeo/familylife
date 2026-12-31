@@ -14,7 +14,8 @@ Nothing leaves the house. Every model runs through
 makes no outbound calls, and the page says so on every screen.
 
 FamilyLife grows out of [HealthFile](https://github.com/cloudeeo/healthfile),
-which becomes its **Health** module. The plan is in [SPEC.md](SPEC.md):
+which becomes its **Health** module. Where the work goes next, and why, is in
+[ROADMAP.md](ROADMAP.md). The plan is in [SPEC.md](SPEC.md):
 
 - a calendar synchronised with the family's phones (Radicale, CalDAV);
 - taxes, holidays, the car, the house and school;
