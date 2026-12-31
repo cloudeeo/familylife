@@ -18,6 +18,7 @@ import { speakable } from './speech.js';
 import { utcToZoned } from './calendar/ics.js';
 import { canEditEvent } from './calendar/sync.js';
 import { davProxy, newAppPassword, hashSecret, davUserFor } from './calendar/proxy.js';
+import { withPurpose, bearerOk, fromLoopback } from './ops.js';
 
 export const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PUBLIC_DIR = join(ROOT, 'public');
@@ -134,11 +135,11 @@ const isoDate = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) &
 /**
  * @param {object} o  { config, store, ingestor, deps, search, trace }
  */
-export function createHandler({ config, store: base, ingestor, deps, search, trace = null, calendar = null, log = console.log }) {
+export function createHandler({ config, store: base, ingestor, deps, search, trace = null, calendar = null, log = console.log, ops = null, opsToken = null }) {
   /** A day in the family's time zone, as YYYY-MM-DD. */
   const isoDay = (ms) => utcToZoned(ms, config.tz).date;
   const kick = () => calendar?.kick();
-  const dav = calendar && config.caldavUrl ? davProxy({ store: base, sync: calendar, radicaleUrl: config.caldavUrl, now: () => deps.now(), log }) : null;
+  const dav = calendar && config.caldavUrl ? davProxy({ store: base, sync: calendar, radicaleUrl: config.caldavUrl, now: () => deps.now(), log, ops }) : null;
   const ownerRole = (e) => (e.personId ? base.getPerson(e.personId)?.role : null);
   const mayEditEvent = (viewer, e) => canEditEvent(viewer, { ...e, ownerRole: ownerRole(e) });
   /**
@@ -472,6 +473,7 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
         if (!b) return;
         const person = typeof b.personId === 'string' ? base.getPerson(b.personId) : null;
         if (!person) return sendJson(res, 400, { error: 'unknown person' });
+        req.opsWho = person.name;
         const r = checkPin(person, b.pin);
         if (!r.ok) {
           if (r.retryAfter) res.setHeader('Retry-After', String(r.retryAfter));
@@ -503,15 +505,99 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
         person = base.addPerson({ name, role: 'admin' });
       }
       base.setPinHash(person.id, hashPin(b.pin));
+      req.opsWho = person.name;
       return signIn(req, res, base.getPerson(person.id), 201);
     }
     return undefined;
+  }
+
+  // The cockpit ---------------------------------------------------------------
+
+  function opsSummary() {
+    const c = base.counts();
+    const d = c.documents;
+    const today = isoDay(deps.now());
+    const in30 = isoDay(deps.now() + 30 * 86400_000);
+    const day = deps.now() - 86400_000;
+    const refused = ops.events.filter((e) => e.kind === 'dav-refused' && Date.parse(e.at) >= day).length;
+    const L = (it, fr, en) => ({ it, fr, en });
+    const out = [
+      { id: 'documents', label: L('Documenti', 'Documents', 'Documents'), value: Object.values(d).reduce((a, b) => a + b, 0) },
+      { id: 'review', label: L('Da controllare', 'À vérifier', 'To review'), value: d.review ?? 0, warn: (d.review ?? 0) > 0 },
+      { id: 'reading', label: L('In lettura', 'En lecture', 'Being read'), value: (d.reading ?? 0) + (d.queued ?? 0) },
+      { id: 'failed', label: L('Non letti', 'Non lus', 'Not read'), value: d.failed ?? 0, warn: (d.failed ?? 0) > 0 },
+      { id: 'events', label: L('Eventi nei prossimi 30 giorni', 'Événements dans les 30 jours', 'Events in the next 30 days'), value: base.listEvents({ from: today, to: in30, limit: 1000 }).length },
+      { id: 'notes', label: L('Note e liste', 'Notes et listes', 'Notes and lists'), value: base.listNotes({ kind: 'note' }).length },
+      { id: 'posts', label: L('Post-it in bacheca', 'Post-it au tableau', 'Post-its on the board'), value: base.listNotes({ kind: 'post', today }).length },
+      { id: 'people', label: L('Persone', 'Personnes', 'People'), value: c.people },
+      { id: 'active', label: L('Attive nell’ultima mezz’ora', 'Actives depuis 30 min', 'Active in the last 30 min'), value: base.activePeople(deps.now()) },
+    ];
+    if (calendar?.enabled) {
+      out.push({ id: 'calendar', label: L('Sync calendari', 'Synchro agendas', 'Calendar sync'), value: calendar.lastError ? 'error' : calendar.lastPass ? 'ok' : 'waiting', warn: !!calendar.lastError });
+      out.push({ id: 'dav-refused', label: L('Telefoni rifiutati (24 h)', 'Téléphones refusés (24 h)', 'Phones refused (24 h)'), value: refused, warn: refused > 0 });
+    }
+    return out;
+  }
+
+  function opsRoute(req, res, url) {
+    if (!ops || !opsToken) return sendJson(res, 404, { error: 'not found' });
+    if (req.method !== 'GET') return send(res, 405, 'method not allowed', { Allow: 'GET', 'Content-Type': 'text/plain' });
+    if (!fromLoopback(req) || !bearerOk(req, opsToken)) return sendJson(res, 401, { error: 'token required' });
+    const page = ops.since(url.searchParams.get('since'));
+    return sendJson(res, 200, {
+      app: 'familylife',
+      version: ops.version,
+      startedAt: ops.startedAt,
+      now: new Date(deps.now()).toISOString(),
+      mock: !!config.mock,
+      summary: opsSummary(),
+      models: ops.modelStats(),
+      events: page.events,
+      cursor: page.cursor,
+      gap: page.gap,
+    });
+  }
+
+  /** What a finished request was, for the cockpit: [kind, detail] or null (reads are not recorded). */
+  function opsKind(m, p, status) {
+    const id = '[0-9a-f-]{36}';
+    const verb = m === 'POST' ? 'added' : m === 'PATCH' ? 'changed' : m === 'DELETE' ? 'deleted' : null;
+    if (p === '/api/session') return m === 'POST' ? [status < 300 ? 'signin' : 'signin-failed', status === 429 ? 'locked' : status < 300 ? null : 'wrong PIN'] : m === 'DELETE' ? ['signout', null] : null;
+    if (p === '/api/setup' && m === 'POST') return [status < 300 ? 'signin' : 'signin-failed', 'first setup'];
+    if (p === '/api/documents' && m === 'POST') return ['upload', null];
+    if (new RegExp(`^/api/documents/${id}/confirm$`).test(p) && m === 'POST') return ['review', 'confirmed'];
+    if (new RegExp(`^/api/documents/${id}/reread$`).test(p) && m === 'POST') return ['review', 'read again'];
+    if (new RegExp(`^/api/documents/${id}$`).test(p) && verb && m !== 'POST') return ['review', verb];
+    if (p === '/api/ask' && m === 'POST') return ['ask', null];
+    if (p === '/api/voice/transcribe' && m === 'POST') return ['voice', 'speech to text'];
+    if (p === '/api/voice/speak' && m === 'POST') return ['voice', 'text to speech'];
+    if (p === '/api/notes' && m === 'POST') return ['note', 'added'];
+    if (new RegExp(`^/api/notes/${id}/(items|clear)`).test(p) && verb) return ['note', 'list ticked'];
+    if (new RegExp(`^/api/notes/${id}$`).test(p) && verb) return ['note', verb];
+    if (p === '/api/events' && m === 'POST') return ['event', 'added'];
+    if (new RegExp(`^/api/events/${id}$`).test(p) && verb) return ['event', verb];
+    return null;
+  }
+
+  function recordRequest(req, res, m, p, t0) {
+    if (!ops || p === '/api/ops') return;
+    const status = res.statusCode;
+    const who = req.opsWho ?? null;
+    if (status >= 500) return ops.event({ kind: 'error', who, ok: false, detail: `${m} ${p.replace(/[0-9a-f-]{36}/g, ':id')}: HTTP ${status}` });
+    const k = opsKind(m, p, status);
+    if (!k) return;
+    const [kind, detail] = k;
+    const ok = kind === 'signin-failed' ? false : status < 400;
+    ops.event({ kind, who, ok, ms: deps.now() - t0, detail: ok ? detail : [detail, `HTTP ${status}`].filter(Boolean).join(', ') });
   }
 
   return async function handler(req, res) {
     const url = new URL(req.url, 'http://localhost');
     const p = url.pathname;
     const m = req.method;
+    if (p === '/api/ops') return opsRoute(req, res, url);
+    const t0 = deps.now();
+    if (ops && p.startsWith('/api/') && m !== 'GET' && m !== 'HEAD') res.once('finish', () => recordRequest(req, res, m, p, t0));
     try {
       // phones: CalDAV through FamilyLife to Radicale, with their own app passwords
       if (dav && (p === '/dav' || p.startsWith('/dav/') || p.startsWith('/.well-known/cal') || p.startsWith('/.well-known/card'))) {
@@ -522,6 +608,7 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
       const person = config.auth ? base.sessionPerson(readCookie(req, COOKIE), deps.now()) : null;
       // a shared console (the kitchen iPad) with nobody signed in sees what the whole family may see
       const device = config.auth ? base.consoleByToken(readCookie(req, CONSOLE_COOKIE)) : null;
+      req.opsWho = person?.name ?? device?.name ?? null;
       if (p === '/api/session' || p === '/api/setup') return await sessionRoutes(req, res, p, m, person, device);
       // nobody signed in: a paired console, or any other browser of the tailnet (it reads what the family may see)
       const viewer = person ?? (device ? { id: `console:${device.id}`, name: device.name, role: 'console' } : config.auth && !needsSetup() ? GUEST : null);
@@ -821,7 +908,7 @@ export function createHandler({ config, store: base, ingestor, deps, search, tra
         if (!b) return;
         const personId = str(b.personId, 36);
         if (personId && !store.getPerson(personId)) return sendJson(res, 400, { error: 'unknown person' });
-        const r = await ask({ store, search, config, deps, question: b.question, personId, lang: str(b.lang, 5) });
+        const r = await withPurpose('ask', () => ask({ store, search, config, deps, question: b.question, personId, lang: str(b.lang, 5) }));
         // the asker's own questions are kept for them only
         if (!r.ok) return sendJson(res, r.status, { error: r.error });
         const { ok, trace: how, ...body } = r;

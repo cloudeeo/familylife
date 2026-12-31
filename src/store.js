@@ -348,6 +348,12 @@ export class Store {
   }
 
   /** The person signed in with this token, or null; marks the session as seen. */
+  /** People with a session seen in the last `withinMs` (the cockpit's "signed in"). */
+  activePeople(now = Date.now(), withinMs = 30 * 60_000) {
+    const since = new Date(now - withinMs).toISOString();
+    return this.db.prepare('SELECT COUNT(DISTINCT person_id) AS n FROM sessions WHERE seen >= ?').get(since).n;
+  }
+
   sessionPerson(token, now = Date.now()) {
     if (!token) return null;
     const h = hashToken(token);

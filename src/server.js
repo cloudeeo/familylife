@@ -16,6 +16,7 @@ import { createHandler, ROOT } from './app.js';
 import { Trace, Models, appVersion } from './trace.js';
 import { CalDav } from './calendar/caldav.js';
 import { CalendarSync } from './calendar/sync.js';
+import { Ops, loadOpsToken } from './ops.js';
 
 /** The PIN of every person of the fictional family in mock mode (public on purpose: it is printed on the sign-in page). */
 export const DEMO_PIN = '1234';
@@ -47,14 +48,18 @@ export async function startServer(env = process.env, { log = console.log } = {})
       store.setPinHash(x.id, pin);
     });
   }
+  // the cockpit: what happens inside, for qvac-dashboard (GET /api/ops, with the token from its file)
+  const ops = new Ops({ now: () => deps.now(), version: appVersion(ROOT) });
+  deps.fetch = ops.wrapFetch(deps.fetch, config.qvac.baseUrl);
+  const opsToken = env.OPS === '0' ? null : loadOpsToken(env.OPS_TOKEN_FILE || join(config.dataDir, 'ops-token'));
   const queue = new SlotQueue({ maxWaiting: 50, waitMs: 30 * 60_000 });
   // the record of decisions: versions stamped on every row (TRACE=0 turns it off)
   const trace = env.TRACE === '0' ? null : new Trace({ store, models: new Models({ qvac: config.qvac, deps, serveConfig: config.qvac.serveConfig }), version: appVersion(ROOT), log });
-  const ingestor = new Ingestor({ store, config, deps, queue, trace, log });
+  const ingestor = new Ingestor({ store, config, deps, queue, trace, log, ops });
   const search = new Search({ store, config, deps, trace, log });
   // the calendar: in FamilyLife always, written to Radicale for the phones when CALDAV_URL is set
   const calendar = new CalendarSync({ store, dav: config.caldavUrl ? new CalDav({ url: config.caldavUrl }) : null, config, log, now: () => deps.now() });
-  const handler = createHandler({ config, store, ingestor, deps, search, trace, calendar, log });
+  const handler = createHandler({ config, store, ingestor, deps, search, trace, calendar, log, ops, opsToken });
   const server = http.createServer(handler);
   server.requestTimeout = 10 * 60_000;
   await new Promise((resolve, reject) => {
@@ -73,6 +78,8 @@ export async function startServer(env = process.env, { log = console.log } = {})
     search,
     trace,
     calendar,
+    ops,
+    opsToken,
     close: () =>
       new Promise((resolve) => {
         calendar.stop();

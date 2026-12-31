@@ -40,7 +40,7 @@ const MAX_BODY = 2 * 1024 * 1024;
  * @param {{ store, sync: import('./sync.js').CalendarSync, radicaleUrl: string, now?: () => number, log? }} o
  * @returns {(req, res, path: string) => Promise<boolean>}  true when it answered the request
  */
-export function davProxy({ store, sync, radicaleUrl, now = () => Date.now(), log = () => {} }) {
+export function davProxy({ store, sync, radicaleUrl, now = () => Date.now(), log = () => {}, ops = null }) {
   const target = new URL(radicaleUrl);
   // a phone asks many times a minute: a checked password is remembered for a few minutes (its hash only)
   const okCache = new Map();
@@ -83,6 +83,7 @@ export function davProxy({ store, sync, radicaleUrl, now = () => Date.now(), log
     if (path !== '/dav' && !path.startsWith('/dav/')) return false;
     if (!METHODS.has(req.method)) {
       log(`dav: 403 ${req.method} ${path} (method not allowed)`);
+      ops?.event({ kind: 'dav-refused', ok: false, detail: `${req.method}: method not allowed` });
       deny(res, 403, 'not allowed here');
       return true;
     }
@@ -93,7 +94,10 @@ export function davProxy({ store, sync, radicaleUrl, now = () => Date.now(), log
       return true;
     }
     if (a.status !== 200) {
-      if (req.headers.authorization) log(`dav: 401 ${req.method} ${path} (wrong user name or password)`);
+      if (req.headers.authorization) {
+        log(`dav: 401 ${req.method} ${path} (wrong user name or password)`);
+        ops?.event({ kind: 'dav-refused', ok: false, detail: `${req.method}: wrong user name or password` });
+      }
       deny(res, 401, 'sign in with the user name and app password shown on the family page');
       return true;
     }
@@ -103,6 +107,7 @@ export function davProxy({ store, sync, radicaleUrl, now = () => Date.now(), log
     // the root and the person's own home and calendars, nothing of anyone else's
     if (parts.length && decodeURIComponent(parts[0]) !== user) {
       log(`dav: 403 ${req.method} ${path} for ${user} (not their calendar)`);
+      ops?.event({ kind: 'dav-refused', who: store.getPerson(a.acct.personId)?.name, ok: false, detail: `${req.method}: not their calendar` });
       deny(res, 403, 'not your calendar');
       return true;
     }
@@ -110,6 +115,7 @@ export function davProxy({ store, sync, radicaleUrl, now = () => Date.now(), log
     // (a phone may still set a calendar's colour or order: PROPPATCH on the calendar itself)
     if ((req.method === 'DELETE' && parts.length < 3) || (req.method === 'PROPPATCH' && parts.length < 2)) {
       log(`dav: 403 ${req.method} ${path} for ${user} (calendars are managed on the page)`);
+      ops?.event({ kind: 'dav-refused', who: store.getPerson(a.acct.personId)?.name, ok: false, detail: `${req.method}: calendars are managed on the page` });
       deny(res, 403, 'calendars are managed on the family page');
       return true;
     }

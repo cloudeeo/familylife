@@ -3,6 +3,7 @@
 // through the slot queue), merge, store. Runs in the background; the page
 // polls the document's state. Logs carry ids, counts and timings only.
 
+import { withPurpose } from '../ops.js';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { renderPages, imageSize, sniff, ACCEPTED } from './pages.js';
@@ -20,8 +21,14 @@ export class Ingestor {
    * @param {import('../trace.js').Trace} [o.trace]
    * @param {(line: string) => void} [o.log]
    */
-  constructor({ store, config, deps, queue, trace = null, log = console.log }) {
+  /** The display name of whoever uploaded `doc`, for the cockpit. */
+  whoUploaded(doc) {
+    return doc?.uploadedBy ? this.store.getPerson(doc.uploadedBy)?.name ?? null : null;
+  }
+
+  constructor({ store, config, deps, queue, trace = null, log = console.log, ops = null }) {
     this.store = store;
+    this.ops = ops;
     this.trace = trace;
     this.config = config;
     this.deps = deps;
@@ -89,7 +96,7 @@ export class Ingestor {
         this.deps.setHint?.(`${doc.originalName} page ${p}`); // mock mode only: which page is being read (set inside the slot)
         let r;
         try {
-          r = await readPage({ qvac: this.config.qvac, deps: this.deps, dataUrl, timeoutMs: this.config.ingest.readerTimeoutMs, signal: ctrl.signal });
+          r = await withPurpose('read', () => readPage({ qvac: this.config.qvac, deps: this.deps, dataUrl, timeoutMs: this.config.ingest.readerTimeoutMs, signal: ctrl.signal }));
         } finally {
           release();
         }
@@ -129,11 +136,13 @@ export class Ingestor {
       this.store.replaceItems(id, 'amount', merged.amount ? [merged.amount] : []);
       this.store.replaceItems(id, 'date', merged.dates);
       this.log(`[ingest] ${id}: ${n} page(s), ${merged.measurements.length} value(s), read in ${readingMs} ms, ${this.deps.now() - t0} ms with the wait${repaired ? `, ${repaired} repaired` : ''}`);
+      this.ops?.event({ kind: 'read', who: this.whoUploaded(current), model: this.config.qvac.reader, ms: readingMs, detail: `${n} page(s), ${merged.kind}` });
     } catch (e) {
       const msg = String(e?.message || e).slice(0, 300);
       this.store.updateDocument(id, { state: msg === 'cancelled' ? 'failed' : 'failed', error: msg });
       await this.note({ documentId: id, step: 'failed', actor: 'app', who: 'familylife', detail: { error: msg } });
       this.log(`[ingest] ${id} failed: ${msg}`);
+      this.ops?.event({ kind: 'read', who: this.whoUploaded(this.store.getDocument(id)), model: this.config.qvac.reader, ms: this.deps.now() - t0, ok: false, detail: msg === 'cancelled' ? 'cancelled' : msg.replace(/^page (\d+):.*/, 'page $1 not read') });
     } finally {
       this.running.delete(id);
     }

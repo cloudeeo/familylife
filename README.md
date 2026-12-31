@@ -252,6 +252,8 @@ nobody signed in may call only its home, `GET /api/status`, a photo upload
 change something are refused (`403`) when the browser says they come from
 another site.
 
+- `GET /api/ops` (for [qvac-dashboard](https://github.com/cloudeeo/qvac-dashboard)'s cockpit): only from this machine and only with the bearer token in `~/.local/share/familylife/ops-token` (made at first start, mode 0600; `OPS_TOKEN_FILE`, `OPS=0` turns the route off); requests forwarded by `tailscale serve` are refused. `?since=<cursor>` returns `{ app, version, startedAt, now, mock, summary: [{ id, label: { it, fr, en }, value, warn? }], models: [{ model, purpose, calls, errors, p50, p95, lastError }], events: [{ seq, at, kind, who?, model?, purpose?, ms?, ok, detail? }], cursor, gap }`. Events say who did what and how long it took (sign-in, upload, reading, review, ask, voice, note, event, refused phone, error, and each call to qvac serve), never document text, titles, values, questions or answers. The last 2 000 events are kept in memory.
+
 ## What it is not
 
 The same line as HealthFile, widened. FamilyLife reads, files, finds and
